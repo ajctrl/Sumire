@@ -406,6 +406,86 @@ class MergeTests(MergeFixture):
         self.assertEqual(Path("fork.txt").read_text(), "keep me\n")
         self.assertIn("changed=true", (self.root / "outputs").read_text())
 
+    def rejoin_release_lines(self, *, edit_obsolete=False, ambiguous=False):
+        # Both dev and the new release include A and B. The fork last synced
+        # B, but A has a newer commit date and lacks B's obsolete files.
+        other = self.target
+        self.git("fetch", str(self.root / "upstream"), other)
+        self.git("merge", "--no-edit", "-s", "ours", other)
+        with patch.dict(os.environ, GIT_COMMITTER_DATE="2001-01-01T00:00:00Z"):
+            previous = self.record_sibling_release(change_release_tree=True)
+        if edit_obsolete:
+            Path("obsolete.txt").write_text("fork customization\n")
+        if ambiguous:
+            state = json.loads(sync.STATE.read_text())
+            sync.STATE.write_text(json.dumps({**state, "commit": self.initial}))
+        Path("fork.txt").write_text("independent fork change\n")
+        self.commit("customize fork after syncing the second line")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", "dev")
+        os.chdir(self.root / "upstream")
+        self.git("fetch", str(self.root / "fork"), "previous-release")
+        self.git("merge", "--no-edit", "-s", "ours", previous)
+        self.target = self.git("rev-parse", "HEAD")
+        self.git("tag", "-f", "v1.7.129")
+        os.chdir(self.root / "fork")
+        self.git("fetch", str(self.root / "upstream"), self.target)
+        bases = self.git("merge-base", "--all", self.base, self.target).splitlines()
+        self.assertCountEqual(bases, [other, previous])
+        return previous
+
+    def test_rejoined_release_applies_deletions_in_app_and_gradle(self):
+        previous = self.rejoin_release_lines()
+        with patch.object(sync.conflict_resolver, "Resolver") as resolver:
+            self.invoke()
+            resolver.assert_not_called()
+        self.record_review.assert_not_called()
+        self.assertFalse(Path("obsolete.txt").exists())
+        self.assertNotIn("previous release only", Path(sync.VERSION_FILE).read_text())
+        self.assertEqual(Path("fork.txt").read_text(), "independent fork change\n")
+        self.assertEqual(self.git("show", "-s", "--format=%P", "HEAD"), f"{self.base} {self.target}")
+        self.assertEqual(json.loads(sync.STATE.read_text())["commit"], self.target)
+        self.assertEqual(sync.release_merge_base(previous, self.target, self.base), previous)
+
+    def test_rejoined_release_hands_off_delete_modify_conflict(self):
+        previous = self.rejoin_release_lines(edit_obsolete=True)
+        self.invoke()
+        self.record_review.assert_called_once()
+        self.assertIn("obsolete.txt", self.record_review.call_args.args[4])
+        self.assertEqual(json.loads(sync.STATE.read_text())["commit"], previous)
+        self.assertEqual(Path("obsolete.txt").read_text(), "fork customization\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_multiple_bases_without_checkpoint_require_review_before_merge(self):
+        self.rejoin_release_lines(ambiguous=True)
+        with patch.object(sync, "merge_app_version", wraps=sync.merge_app_version) as gradle:
+            self.invoke()
+            gradle.assert_not_called()
+        self.record_review.assert_called_once()
+        self.assertIn("Multiple merge bases", self.record_review.call_args.args[4])
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertEqual(self.git("ls-remote", "--heads", "origin", "refs/heads/upstream/*"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_unique_merge_base_newer_than_checkpoint_is_preserved(self):
+        self.git("fetch", str(self.root / "upstream"), self.target)
+        self.git("merge", "--no-edit", self.target)
+        latest = self.git("commit-tree", self.target + "^{tree}", "-p", self.target, "-m", "later release")
+        base = self.git("rev-parse", "HEAD")
+        self.assertEqual(sync.release_merge_base(self.initial, latest, base), self.target)
+
+    def test_candidate_from_old_merge_policy_is_not_reused(self):
+        with patch.object(sync.conflict_resolver.policy, "VERSION", "codex-validation-ten-repairs-v6"):
+            self.invoke()
+        branch = self.git("branch", "--show-current")
+        self.git("switch", "dev")
+        self.git("branch", "-D", branch)
+        self.invoke()
+        self.record_review.assert_called_once()
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
     def test_divergent_release_uses_recorded_tree_and_sends_real_conflict_to_codex(self):
         previous = self.record_sibling_release(change_release_tree=True)
         Path("docs/guide.md").write_text("fork guide\n")

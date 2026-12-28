@@ -112,9 +112,9 @@ def output(**values):
 
 
 def release_merge_base(previous, upstream, base):
-    """Use normal Git ancestry unless the new release is on a sibling line."""
+    """Select one common baseline for the application tree and Gradle merge."""
     git("merge-base", "--is-ancestor", previous, base)
-    common = run("git", "merge-base", previous, upstream, check=False)
+    common = run("git", "merge-base", "--all", previous, upstream, check=False)
     if common.returncode == 1:
         raise conflict_resolver.policy.ReviewRequired("Upstream releases have no common history")
     common.check_returncode()
@@ -123,12 +123,23 @@ def release_merge_base(previous, upstream, base):
         raise conflict_resolver.policy.ReviewRequired("Upstream release is already in dev history")
     if included.returncode != 1:
         included.check_returncode()
-    return None if common.stdout.strip() == previous.encode("ascii") else previous
+    if previous.encode("ascii") not in common.stdout.splitlines():
+        return previous  # Sibling releases are compared as successive snapshots.
+
+    # After two release lines rejoin, Git may list either line first. Picking
+    # the wrong one can silently keep files deleted since the last sync.
+    candidates = git_value("merge-base", "--all", base, upstream).splitlines()
+    if len(candidates) == 1:
+        return candidates[0]
+    if previous in candidates:
+        return previous
+    raise conflict_resolver.policy.ReviewRequired(
+        f"Multiple merge bases do not include the last synced release {previous}: "
+        + ", ".join(candidates))
 
 
-def merge_app_version(base, upstream, tag, previous_tag, explicit_base=None):
+def merge_app_version(base, upstream, tag, previous_tag, ancestor):
     """Merge real Gradle changes normally, handling only release numbers specially."""
-    ancestor = explicit_base or git_value("merge-base", base, upstream)
     original = git_file(ancestor, VERSION_FILE)
     ours = git_file(base, VERSION_FILE)
     theirs = git_file(upstream, VERSION_FILE)
@@ -165,8 +176,7 @@ def application_tree(revision):
     return git_value("mktree", "-z", input=b"".join(entry + b"\0" for entry in root))
 
 
-def merge_upstream(upstream, explicit_base=None):
-    ancestor = explicit_base or git_value("merge-base", "HEAD", upstream)
+def merge_upstream(upstream, ancestor):
     # Keep the real parent for ancestry and retries. Merge the application trees
     # with identical .github entries on all sides, including on sibling releases.
     original = application_tree(ancestor)
@@ -235,7 +245,7 @@ def prepare(context):
         return
     task = f"{repo}:{base}:{upstream}"
     resolver = None
-    explicit_base = release_merge_base(state["commit"], upstream, base)
+    ancestor = release_merge_base(state["commit"], upstream, base)
     branch = f"upstream/{tag}-{base[:12]}"
     next_state = {"repository": UPSTREAM, "tag": tag, "commit": upstream}
     existing = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
@@ -256,13 +266,12 @@ def prepare(context):
         run("python3", ".github/scripts/check-fork-invariants.py")
         head = previous
     else:
-        merged_gradle = merge_app_version(base, upstream, tag, state["tag"],
-                                          explicit_base=explicit_base)
+        merged_gradle = merge_app_version(base, upstream, tag, state["tag"], ancestor)
         git("switch", "-c", branch)
         git("config", "user.name", "github-actions[bot]")
         git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
         try:
-            merged, conflicts = merge_upstream(upstream, explicit_base)
+            merged, conflicts = merge_upstream(upstream, ancestor)
             if merged.returncode and not conflicts:
                 raise RuntimeError(f"Upstream merge failed: {diagnostic(merged.stderr)}")
             # A separate draft tracks the original upstream .github diff.
