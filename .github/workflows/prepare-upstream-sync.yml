@@ -39,13 +39,8 @@ jobs:
         with:
           ref: dev
           fetch-depth: 0
-      - name: Install isolated Codex worker
-        run: |
-          sudo npm install --global --ignore-scripts --no-audit --no-fund @openai/codex@0.169.0
-          sudo useradd --system --create-home --shell /usr/sbin/nologin sumire-codex
-          chmod 700 "$HOME" "$GITHUB_WORKSPACE/.git"
-      - name: Install checkpoint client
-        run: npm install --prefix "$RUNNER_TEMP/sumire-artifact-client" --ignore-scripts --no-audit --no-fund @actions/artifact@2.3.2
+      - name: Install isolated Codex worker and checkpoint client
+        run: bash .github/scripts/install-sync-worker.sh
       - name: Prepare update PR
         id: sync
         uses: ./.github/actions/sync-upstream
@@ -84,3 +79,39 @@ jobs:
           path: ${{ runner.temp }}/upstream-review/
           if-no-files-found: error
           retention-days: 14
+
+  actions-review:
+    # Publish the manual diff even when preparation fails or pauses.
+    needs: prepare
+    if: >-
+      !cancelled() && github.repository == 'ajctrl/Sumire' &&
+      github.ref == 'refs/heads/dev' && !inputs.failed_validation_run
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+      - name: Install isolated Codex worker and checkpoint client
+        # Validation starts after this workflow. Keep its repair budget available.
+        if: >-
+          needs.prepare.result == 'success' &&
+          needs.prepare.outputs.changed == 'false' && needs.prepare.outputs.paused == 'false'
+        run: bash .github/scripts/install-sync-worker.sh
+        id: worker
+        continue-on-error: true
+      - name: Open or refresh manual Actions review
+        uses: ./.github/actions/sync-upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUMIRE_ACTIONS_REVIEW: 'true'
+          OPENAI_API_KEY: ${{ steps.worker.outcome == 'success' && secrets.OPENAI_API_KEY || '' }}
+          OPENAI_DAILY_TOKEN_BUDGET: ${{ vars.OPENAI_DAILY_TOKEN_BUDGET || '200000' }}
+          OPENAI_BUDGET_FILE: ${{ runner.temp }}/repair-state.json
+          SUMIRE_ARTIFACT_CLIENT: ${{ runner.temp }}/sumire-artifact-client/node_modules/@actions/artifact

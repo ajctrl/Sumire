@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -84,15 +85,7 @@ class ProvenanceTests(unittest.TestCase):
             self.assertIsNone(self.load())
 
 
-class RepairIntegrationTests(unittest.TestCase):
-    # Reuse the local fork/upstream/origin fixture, not its test cases.
-    setUp = fixtures.MergeTests.setUp
-    git = fixtures.MergeTests.git
-    identity = fixtures.MergeTests.identity
-    commit = fixtures.MergeTests.commit
-    fake_run = fixtures.MergeTests.fake_run
-    invoke = fixtures.MergeTests.invoke
-
+class RepairIntegrationTests(fixtures.MergeFixture):
     def candidate(self):
         with patch.dict(os.environ, OPENAI_BUDGET_FILE=str(self.root / "ledger")):
             self.invoke()
@@ -106,9 +99,11 @@ class RepairIntegrationTests(unittest.TestCase):
         (self.root / "outputs").unlink()
 
     def resume(self, edits=None, error=None, after_api=None):
-        def response(*args, **kwargs):
+        def response(payload, path, *, editable=False):
             if error:
                 raise error
+            if not editable:
+                return {"requires_review": False, "reason": "通常の更新"}
             return {"completed": True, "requires_review": False, "reason": "diagnosed failure", "edits": edits or {}}
         def api(path):
             if path.endswith("/git/ref/heads/dev"):
@@ -117,7 +112,7 @@ class RepairIntegrationTests(unittest.TestCase):
         env = dict(OPENAI_API_KEY="test-only", OPENAI_BUDGET_FILE=str(self.root / "ledger"),
                    SUMIRE_FAILED_VALIDATION_RUN="20")
         with patch.dict(os.environ, **env), \
-                patch.object(repair, "failure", return_value=(self.plan, [{"log": "test failed", "url": "job"}])) , \
+                patch.object(repair, "failure", return_value=(self.plan, [{"log": "test failed", "url": "job"}])), \
                 patch.object(sync, "api", side_effect=after_api or api), \
                 patch.object(sync, "run", side_effect=self.fake_run), \
                 patch.object(sync.conflict_resolver.Resolver, "complete", side_effect=response) as complete:
@@ -133,14 +128,42 @@ class RepairIntegrationTests(unittest.TestCase):
         self.assertEqual(self.git("ls-remote", "origin", f"refs/heads/{self.branch}").split()[0], repaired)
         self.assertEqual(repair.candidate_depth(sync, self.base, self.target, repaired, self.next_state), 1)
         self.assertIn("full_validation=true", (self.root / "outputs").read_text())
-        description = json.loads(calls.call_args.args[0]["input"])
+        edit, review = calls.call_args_list
+        self.assertTrue(edit.kwargs["editable"])
+        self.assertFalse(review.kwargs.get("editable", False))
+        self.assertIn(self.git("rev-parse", "HEAD^{tree}"), review.args[0]["input"])
+        description = json.loads(edit.args[0]["input"])
         self.assertEqual(description["conflicts"], [])
         self.assertEqual(description["whole_update"]["candidate"], self.head)
+        self.assertNotIn("diff", description["whole_update"])
         self.git("switch", "dev")
         self.git("branch", "-D", self.branch)
         with patch.dict(os.environ, OPENAI_BUDGET_FILE=str(self.root / "ledger")):
             self.invoke([{"number": 42, "state": "open"}])
         self.assertEqual(self.git("rev-parse", "HEAD"), repaired)
+
+    def test_successful_repair_never_materializes_the_full_shift_jis_patch(self):
+        path = os.fsdecode("docs/新規資料.txt".encode("cp932"))
+        content = self.add_upstream_shift_jis(path)
+        self.git("config", "core.quotePath", "false")
+        self.candidate()
+        with patch.object(sync, "review_patch") as capture:
+            calls = self.resume({"fork.txt": {"text": "fixed\n", "executable": False}})
+            capture.assert_not_called()
+        self.assertEqual(calls.call_count, 2)
+        self.assertEqual(Path(path).read_bytes(), content)
+        self.assertIn(path, sync.diff_paths(self.base, "HEAD"))
+        self.assertIn("full_validation=true", (self.root / "outputs").read_text())
+
+    def test_validation_handoff_attaches_exact_failed_candidate_despite_local_edits(self):
+        content = self.add_upstream_shift_jis()
+        self.candidate()
+        expected = subprocess.check_output(["git", "diff", self.base, self.head, "--"])
+        self.assertIn(b"+" + content, expected)
+        self.resume({"app/build.gradle": {"text": 'versionName "1.7.129"\nversionCode 999\n', "executable": False}})
+        self.record_review.assert_called_once()
+        self.assertEqual(self.record_review.call_args.args[5], expected)
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
 
     def test_stale_candidate_never_calls_codex_or_pushes(self):
         self.candidate()
@@ -185,6 +208,81 @@ class RepairIntegrationTests(unittest.TestCase):
         resume.assert_called_once()
         self.assertEqual(resume.call_args.args[1], "20")
 
+    def paused_candidate(self):
+        self.candidate()
+        self.resume(error=sync.conflict_resolver.BudgetPaused("daily allowance"))
+        self.git("switch", "dev")
+        self.git("branch", "-D", self.branch)  # Fresh checkout on the next run.
+        (self.root / "outputs").unlink()
+        self.pull.update(number=42, base={"ref": "dev", "sha": self.base})
+        env = patch.dict(os.environ, OPENAI_API_KEY="test-only", OPENAI_BUDGET_FILE=str(self.root / "ledger"))
+        env.start()
+        self.addCleanup(env.stop)
+        return repair.pending_key(self.base, self.head)
+
+    def test_cancelled_rerun_expires_pending_repair_and_revalidates_exact_candidate(self):
+        key = self.paused_candidate()
+        ledger = self.root / "ledger"
+        state = json.loads(ledger.read_text())
+        state.update(used_tokens=123, pending={"reservation": 456})
+        state["repairs"]["other"] = {"task": "another-task"}
+        ledger.write_text(json.dumps(state))
+        run = dict(status="completed", conclusion="cancelled", event="workflow_run",
+                   path=".github/workflows/sync-upstream.yml", head_branch="dev",
+                   repository={"full_name": "ajctrl/Sumire"}, head_repository={"full_name": "ajctrl/Sumire"})
+        with patch.object(repair, "api", return_value=run) as lookup, \
+                patch.object(sync.conflict_resolver.Resolver, "complete") as complete:
+            self.invoke([self.pull])
+            outputs = dict(line.split("=", 1) for line in (self.root / "outputs").read_text().splitlines())
+            self.assertEqual(outputs, dict(changed="true", paused="false", full_validation="true",
+                                           review_required="false", base=self.base, head=self.head, pr="42"))
+            self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
+            restored = json.loads(ledger.read_text())
+            self.assertNotIn(key, restored["repairs"])
+            self.assertEqual(restored["repairs"]["other"], {"task": "another-task"})
+            self.assertEqual(restored["used_tokens"], 123)
+            self.assertEqual(restored["pending"], state["pending"])
+            self.git("switch", "dev")
+            self.git("branch", "-D", self.branch)
+            self.invoke([self.pull])
+            lookup.assert_called_once_with("repos/ajctrl/Sumire/actions/runs/20")
+            complete.assert_not_called()
+
+    def test_ineligible_repair_does_not_revalidate_a_changed_or_missing_pr(self):
+        key = self.paused_candidate()
+        changed = dict(self.pull, head=dict(self.pull["head"], sha="c" * 40))
+        moved = dict(self.pull, base={"ref": "dev", "sha": "d" * 40})
+        with patch.object(repair, "failure", return_value=None):
+            for pulls in ([], [changed], [moved], [dict(self.pull, number=43)],
+                          [dict(self.pull, draft=True)], [dict(self.pull, state="closed")]):
+                with self.subTest(pulls=pulls):
+                    self.invoke(pulls)
+                    path = self.root / "outputs"
+                    outputs = path.read_text()
+                    path.unlink()
+                    self.assertIn("paused=true", outputs)
+                    self.assertNotIn("changed=true", outputs)
+                    self.assertIn(key, json.loads((self.root / "ledger").read_text())["repairs"])
+                    self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+
+    def test_legacy_pending_repair_can_revalidate_without_saved_pr_number(self):
+        key = self.paused_candidate()
+        ledger = self.root / "ledger"
+        state = json.loads(ledger.read_text())
+        del state["repairs"][key]["pr"]
+        ledger.write_text(json.dumps(state))
+        with patch.object(repair, "failure", return_value=None):
+            self.invoke([self.pull])
+        self.assertIn("full_validation=true", (self.root / "outputs").read_text())
+        self.assertNotIn(key, json.loads(ledger.read_text())["repairs"])
+
+    def test_direct_dispatch_without_eligible_failure_stays_paused(self):
+        with patch.dict(os.environ, SUMIRE_FAILED_VALIDATION_RUN="20"), \
+                patch.object(repair, "failure", return_value=None), patch.object(sync, "api") as api:
+            sync.main()
+        api.assert_not_called()
+        self.assertIn("paused=true", (self.root / "outputs").read_text())
+
     def test_no_progress_hands_off_instead_of_looping(self):
         self.candidate()
         self.resume()
@@ -200,16 +298,22 @@ class RepairIntegrationTests(unittest.TestCase):
         self.assertIn("protected path", reason)
         self.assertIn("/actions/runs/20", reason)
 
-    def test_more_than_two_repairs_continue_but_repeated_candidate_is_handed_off(self):
+    def apply_repairs(self, count):
         self.candidate()
-        for count in range(1, 6):
-            self.resume({"fork.txt": {"text": f"fix {count}\n", "executable": False}})
+        for attempt in range(1, count + 1):
+            calls = self.resume({"fork.txt": {"text": f"fix {attempt}\n", "executable": False}})
+            self.assertEqual([(call.args[1], call.kwargs.get("editable", False))
+                              for call in calls.call_args_list],
+                             [("direct-update", True), ("complete update", False)])
+            self.record_review.assert_not_called()
             self.head = self.git("rev-parse", "HEAD")
             self.plan["head"] = self.head
             self.pull["head"]["sha"] = self.head
             self.git("switch", "dev")
-            self.record_review.assert_not_called()
-        self.assertEqual(repair.candidate_depth(sync, self.base, self.target, self.head, self.next_state), 5)
+        self.assertEqual(repair.candidate_depth(sync, self.base, self.target, self.head, self.next_state), count)
+
+    def test_more_than_two_repairs_continue_but_repeated_candidate_is_handed_off(self):
+        self.apply_repairs(5)
         calls = self.resume({"fork.txt": {"text": "fix 1\n", "executable": False}})
         calls.assert_called_once()
         self.record_review.assert_called_once()
@@ -223,16 +327,7 @@ class RepairIntegrationTests(unittest.TestCase):
         self.assertEqual(self.record_review.call_count, 1)
 
     def test_ten_repairs_are_allowed_but_eleventh_is_handed_off_without_codex(self):
-        self.candidate()
-        for count in range(1, 11):
-            calls = self.resume({"fork.txt": {"text": f"fix {count}\n", "executable": False}})
-            calls.assert_called_once()
-            self.record_review.assert_not_called()
-            self.head = self.git("rev-parse", "HEAD")
-            self.plan["head"] = self.head
-            self.pull["head"]["sha"] = self.head
-            self.git("switch", "dev")
-        self.assertEqual(repair.candidate_depth(sync, self.base, self.target, self.head, self.next_state), 10)
+        self.apply_repairs(10)
         calls = self.resume({"fork.txt": {"text": "fix 11\n", "executable": False}})
         calls.assert_not_called()
         self.record_review.assert_called_once()

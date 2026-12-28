@@ -32,7 +32,9 @@ class ReleaseTests(unittest.TestCase):
                 sync.release_tag(release, "v1.7.128")
 
 
-class MergeTests(unittest.TestCase):
+class MergeFixture(unittest.TestCase):
+    """Local upstream, fork and bare origin for sync and validation repair tests."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -72,12 +74,6 @@ class MergeTests(unittest.TestCase):
                               RUNNER_TEMP=str(self.root / "runner-temp"))
         self.env.start()
         self.addCleanup(self.env.stop)
-        # Exercise real transport/ledger logic with mocked OpenAI responses;
-        # Codex subprocess/gateway isolation has separate tests.
-        complete = patch.object(sync.conflict_resolver.Resolver, "complete",
-                                sync.conflict_resolver.transport.Resolver.complete)
-        complete.start()
-        self.addCleanup(complete.stop)
         pending = patch.object(sync.upstream_review, "find", return_value=None)
         self.pending_review = pending.start()
         self.addCleanup(pending.stop)
@@ -85,9 +81,6 @@ class MergeTests(unittest.TestCase):
         self.record_review = record.start()
         self.addCleanup(record.stop)
         self.real_run = sync.run
-        risk = patch.object(sync.conflict_resolver.Resolver, "assess_update")
-        risk.start()
-        self.addCleanup(risk.stop)
 
     def git(self, *args):
         return subprocess.run(["git", *args], check=True, text=True,
@@ -100,6 +93,16 @@ class MergeTests(unittest.TestCase):
     def commit(self, message):
         self.git("add", ".")
         self.git("commit", "-m", message)
+
+    def add_upstream_shift_jis(self, path="docs/notes.txt"):
+        content = "日本語の資料  \r\n".encode("shift_jis")
+        os.chdir(self.root / "upstream")
+        Path(path).write_bytes(content)
+        self.commit("add Shift_JIS documentation")
+        self.git("tag", "-f", "v1.7.129")
+        self.target = self.git("rev-parse", "HEAD")
+        os.chdir(self.root / "fork")
+        return content
 
     def fake_run(self, *args, **kwargs):
         args = list(args)
@@ -117,6 +120,8 @@ class MergeTests(unittest.TestCase):
                 patch.object(sync, "run", side_effect=self.fake_run):
             sync.main()
 
+
+class MergeTests(MergeFixture):
     def prepare_document_conflicts(self, count):
         """Create real three-stage conflicts sharing a common document baseline."""
         paths = [Path("docs/guide.md")] + [Path(f"docs/guide-{i}.md") for i in range(count - 1)]
@@ -143,21 +148,70 @@ class MergeTests(unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD")
         return paths
 
+    def test_new_release_prunes_stale_edits_before_saving_current_repair(self):
+        paths = self.prepare_document_conflicts(2)
+        current_edits = {str(path): {"text": "merged\n", "executable": False} for path in paths}
+        answer = {"completed": True, "requires_review": False, "edits": current_edits}
+        with patch.dict(os.environ, OPENAI_API_KEY="test", OPENAI_BUDGET_FILE=str(self.root / "ledger")), \
+                patch.object(sync.conflict_resolver.Resolver, "complete", side_effect=[
+                    answer, sync.conflict_resolver.BudgetPaused("pause before review")]):
+            prior = sync.conflict_resolver.Resolver(task=f"ajctrl/Sumire:{self.base}:{self.initial}")
+            prior.state.remember("stale", prior.task, edits={"old": {"text": "old", "executable": False}})
+            self.invoke()
+            restored = sync.conflict_resolver.Resolver().state.data["repairs"]
+        self.assertNotIn("stale", restored)
+        self.assertEqual([record["edits"] for record in restored.values()], [current_edits])
+        self.assertIn("paused=true", (self.root / "outputs").read_text())
+
     def test_direct_codex_edit_resolves_many_files_and_related_code(self):
         paths = self.prepare_document_conflicts(9)
         changed = {str(path): {"text": "combined prose\n", "executable": False} for path in paths}
         changed["related.kt"] = {"text": "related adjustment\n", "executable": False}
+        repair = {"completed": True, "requires_review": False, "reason": "通常の更新", "edits": changed}
         with patch.dict(os.environ, OPENAI_API_KEY="test-only", OPENAI_BUDGET_FILE=str(self.root / "ledger")), \
-                patch.object(sync.conflict_resolver.Resolver, "complete", return_value={
-                    "completed": True, "requires_review": False, "reason": "通常の更新", "edits": changed}) as complete:
+                patch.object(sync.conflict_resolver.Resolver, "complete",
+                             side_effect=[repair, {"requires_review": False}]) as complete:
             self.invoke()
-        self.assertTrue(complete.call_args.kwargs["editable"])
-        description = json.loads(complete.call_args.args[0]["input"])
-        self.assertIn("app/build.gradle", description["whole_update"]["paths"])
-        self.assertIn("upstream prose", description["whole_update"]["diff"])
+        edit, review = complete.call_args_list
+        self.assertTrue(edit.kwargs["editable"])
+        self.assertEqual(review.args[1], "complete update")
+        self.assertFalse(review.kwargs.get("editable", False))
+        self.assertIn(self.base, review.args[0]["input"])
+        description = json.loads(edit.args[0]["input"])
+        self.assertEqual(description["whole_update"]["base"], self.base)
+        self.assertEqual(description["whole_update"]["upstream"], self.target)
+        self.assertIn("summary", description["whole_update"])
+        self.assertNotIn("diff", description["whole_update"])
+        self.assertNotIn("upstream prose", edit.args[0]["input"])
         self.assertEqual(self.git("show", "HEAD:related.kt"), "related adjustment")
         for path in paths:
             self.assertEqual(path.read_text(), "combined prose\n")
+
+    def test_japanese_conflict_names_reach_codex_and_are_staged_literally(self):
+        paths = ["docs/Sumire-Sync連携仕様書.md", "docs/仕様 [確認]\t用.md", "docs/改行\r\nを含む名前.md"]
+        os.chdir(self.root / "upstream")
+        for path in paths:
+            Path(path).write_text("upstream\n")
+        self.commit("add upstream guides")
+        self.git("tag", "-f", "v1.7.129")
+        os.chdir(self.root / "fork")
+        self.git("config", "core.quotePath", "true")
+        for path in paths:
+            Path(path).write_text("fork\n")
+        self.commit("add fork guides")
+        self.git("push", "origin", "dev")
+        edits = {path: {"text": "merged\n", "executable": False} for path in paths}
+        answer = {"completed": True, "requires_review": False, "edits": edits}
+        with patch.dict(os.environ, OPENAI_API_KEY="test", OPENAI_BUDGET_FILE=str(self.root / "ledger")), \
+                patch.object(sync.conflict_resolver.Resolver, "complete",
+                             side_effect=[answer, {"requires_review": False}]) as complete:
+            self.invoke()
+        self.record_review.assert_not_called()
+        edit, review = complete.call_args_list
+        self.assertCountEqual(json.loads(edit.args[0]["input"])["conflicts"], paths)
+        self.assertEqual(review.args[1], "complete update")
+        for path in paths:
+            self.assertEqual(self.git("show", f"HEAD:{path}"), "merged")
 
     def test_merge_preserves_fork_and_ancestry_and_retry(self):
         self.invoke()
@@ -218,7 +272,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
         self.assertEqual(self.git('status', '--porcelain'), '')
 
-    def test_changed_automation_requires_manual_review(self):
+    def test_new_automation_is_excluded_without_blocking_app_validation(self):
         os.chdir(self.root / "upstream")
         Path(".github/workflows").mkdir(parents=True)
         Path(".github/workflows/sync-upstream.yml").write_text("changed\n")
@@ -226,8 +280,12 @@ class MergeTests(unittest.TestCase):
         self.git("tag", "-f", "v1.7.129")
         os.chdir(self.root / "fork")
         self.invoke()
-        self.assertTrue(self.record_review.called)
-        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.record_review.assert_not_called()
+        self.assertFalse(Path(".github/workflows/sync-upstream.yml").exists())
+        self.assertEqual(self.git("diff", "--name-only", self.base, "HEAD", "--", ".github"),
+                         ".github/upstream.json")
+        self.assertEqual(Path("docs/guide.md").read_text(), "upstream update\n")
+        self.assertIn("full_validation=true", (self.root / "outputs").read_text())
 
     def test_api_resolves_allowed_documentation_and_retry_reuses_exact_candidate(self):
         Path("docs/guide.md").write_text("fork change\n")
@@ -270,20 +328,32 @@ class MergeTests(unittest.TestCase):
         self.assertFalse((self.root / "outputs").exists())
         self.assertEqual(self.git("ls-remote", "--heads", "origin", "refs/heads/upstream/*"), "")
 
-    def test_api_mode_stops_on_automation_changes_without_calling_model(self):
+    def test_automation_conflicts_are_not_passed_to_app_resolver(self):
         os.chdir(self.root / "upstream")
         Path(".github/workflows").mkdir(parents=True)
         Path(".github/workflows/android.yml").write_text("upstream release policy\n")
         self.commit("change release workflow")
         self.git("tag", "-f", "v1.7.129")
         os.chdir(self.root / "fork")
+        Path(".github/workflows").mkdir(parents=True)
+        workflow = Path(".github/workflows/android.yml")
+        workflow.write_text("fork release policy\n")
+        Path("docs/guide.md").write_text("fork change\n")
+        self.commit("local policy and app changes")
+        self.git("push", "origin", "dev")
         client = Mock(enabled=True)
-        client.state.data = {"repairs": {}}
+        def repair(conflicts, overview):
+            self.assertEqual([path for path, _ in conflicts], ["docs/guide.md"])
+            self.assertNotIn("diff", overview)
+            Path("docs/guide.md").write_text("combined\n")
+            return ["docs/guide.md"]
+        client.repair_update.side_effect = repair
         with patch.object(sync.conflict_resolver, "Resolver", return_value=client):
             self.invoke()
-            self.assertTrue(self.record_review.called)
-        client.resolve.assert_not_called()
-        self.assertFalse(Path(".github/workflows/android.yml").exists())
+        client.repair_update.assert_called_once()
+        self.record_review.assert_not_called()
+        self.assertEqual(workflow.read_text(), "fork release policy\n")
+        self.assertEqual(Path("docs/guide.md").read_text(), "combined\n")
 
     def test_api_repairs_gradle_configuration_and_preserves_release_numbers(self):
         os.chdir(self.root / "upstream")
@@ -336,6 +406,86 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(Path("fork.txt").read_text(), "keep me\n")
         self.assertIn("changed=true", (self.root / "outputs").read_text())
 
+    def rejoin_release_lines(self, *, edit_obsolete=False, ambiguous=False):
+        # Both dev and the new release include A and B. The fork last synced
+        # B, but A has a newer commit date and lacks B's obsolete files.
+        other = self.target
+        self.git("fetch", str(self.root / "upstream"), other)
+        self.git("merge", "--no-edit", "-s", "ours", other)
+        with patch.dict(os.environ, GIT_COMMITTER_DATE="2001-01-01T00:00:00Z"):
+            previous = self.record_sibling_release(change_release_tree=True)
+        if edit_obsolete:
+            Path("obsolete.txt").write_text("fork customization\n")
+        if ambiguous:
+            state = json.loads(sync.STATE.read_text())
+            sync.STATE.write_text(json.dumps({**state, "commit": self.initial}))
+        Path("fork.txt").write_text("independent fork change\n")
+        self.commit("customize fork after syncing the second line")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", "dev")
+        os.chdir(self.root / "upstream")
+        self.git("fetch", str(self.root / "fork"), "previous-release")
+        self.git("merge", "--no-edit", "-s", "ours", previous)
+        self.target = self.git("rev-parse", "HEAD")
+        self.git("tag", "-f", "v1.7.129")
+        os.chdir(self.root / "fork")
+        self.git("fetch", str(self.root / "upstream"), self.target)
+        bases = self.git("merge-base", "--all", self.base, self.target).splitlines()
+        self.assertCountEqual(bases, [other, previous])
+        return previous
+
+    def test_rejoined_release_applies_deletions_in_app_and_gradle(self):
+        previous = self.rejoin_release_lines()
+        with patch.object(sync.conflict_resolver, "Resolver") as resolver:
+            self.invoke()
+            resolver.assert_not_called()
+        self.record_review.assert_not_called()
+        self.assertFalse(Path("obsolete.txt").exists())
+        self.assertNotIn("previous release only", Path(sync.VERSION_FILE).read_text())
+        self.assertEqual(Path("fork.txt").read_text(), "independent fork change\n")
+        self.assertEqual(self.git("show", "-s", "--format=%P", "HEAD"), f"{self.base} {self.target}")
+        self.assertEqual(json.loads(sync.STATE.read_text())["commit"], self.target)
+        self.assertEqual(sync.release_merge_base(previous, self.target, self.base), previous)
+
+    def test_rejoined_release_hands_off_delete_modify_conflict(self):
+        previous = self.rejoin_release_lines(edit_obsolete=True)
+        self.invoke()
+        self.record_review.assert_called_once()
+        self.assertIn("obsolete.txt", self.record_review.call_args.args[4])
+        self.assertEqual(json.loads(sync.STATE.read_text())["commit"], previous)
+        self.assertEqual(Path("obsolete.txt").read_text(), "fork customization\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_multiple_bases_without_checkpoint_require_review_before_merge(self):
+        self.rejoin_release_lines(ambiguous=True)
+        with patch.object(sync, "merge_app_version", wraps=sync.merge_app_version) as gradle:
+            self.invoke()
+            gradle.assert_not_called()
+        self.record_review.assert_called_once()
+        self.assertIn("Multiple merge bases", self.record_review.call_args.args[4])
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertEqual(self.git("ls-remote", "--heads", "origin", "refs/heads/upstream/*"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_unique_merge_base_newer_than_checkpoint_is_preserved(self):
+        self.git("fetch", str(self.root / "upstream"), self.target)
+        self.git("merge", "--no-edit", self.target)
+        latest = self.git("commit-tree", self.target + "^{tree}", "-p", self.target, "-m", "later release")
+        base = self.git("rev-parse", "HEAD")
+        self.assertEqual(sync.release_merge_base(self.initial, latest, base), self.target)
+
+    def test_candidate_from_old_merge_policy_is_not_reused(self):
+        with patch.object(sync.conflict_resolver.policy, "VERSION", "codex-validation-ten-repairs-v6"):
+            self.invoke()
+        branch = self.git("branch", "--show-current")
+        self.git("switch", "dev")
+        self.git("branch", "-D", branch)
+        self.invoke()
+        self.record_review.assert_called_once()
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
     def test_divergent_release_uses_recorded_tree_and_sends_real_conflict_to_codex(self):
         previous = self.record_sibling_release(change_release_tree=True)
         Path("docs/guide.md").write_text("fork guide\n")
@@ -387,7 +537,7 @@ class MergeTests(unittest.TestCase):
         with patch.object(sync.conflict_resolver, "Resolver", return_value=client):
             self.invoke()
             self.assertIn("no common history", self.record_review.call_args.args[4])
-        client.resolve.assert_not_called()
+        client.repair_update.assert_not_called()
         self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
         self.assertIn("review_required=true", (self.root / "outputs").read_text())
 
@@ -438,8 +588,117 @@ class MergeTests(unittest.TestCase):
         outputs = (self.root / "outputs").read_text()
         self.assertIn("review_required=true", outputs)
         self.assertIn("changed=false", outputs)
-        self.assertIn("upstream update", self.record_review.call_args.args[5])
+        self.assertIn(b"upstream update", self.record_review.call_args.args[5])
         self.assertEqual(self.git("ls-remote", "--heads", "origin", "refs/heads/upstream/*"), "")
+
+    def test_review_patch_preserves_shift_jis_and_aborts_the_merge(self):
+        content = self.add_upstream_shift_jis()
+        Path("docs/guide.md").unlink()
+        self.commit("remove guide")
+        self.git("push", "origin", "dev")
+        self.invoke()
+        self.record_review.assert_called_once()
+        self.assertIn(b"+" + content, self.record_review.call_args.args[5])
+        self.assertFalse(Path(".git/MERGE_HEAD").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_shift_jis_conflict_requires_review_without_transcoding(self):
+        content = self.add_upstream_shift_jis()
+        path = Path("docs/notes.txt")
+        original = "フォーク資料\n".encode("shift_jis")
+        path.write_bytes(original)
+        self.commit("add conflicting notes")
+        self.git("push", "origin", "dev")
+        with patch.object(sync.conflict_resolver, "Resolver") as resolver:
+            self.invoke()
+            resolver.assert_not_called()
+        reason, evidence = self.record_review.call_args.args[4:]
+        self.assertIn("Non-UTF-8 conflict: docs/notes.txt", reason)
+        self.assertIn(content, evidence)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(Path(".git/MERGE_HEAD").exists())
+
+    def test_non_utf8_filename_and_content_survive_clean_merge_and_reuse(self):
+        name = "docs/新規資料.txt".encode("cp932")
+        path = os.fsdecode(name)
+        content = self.add_upstream_shift_jis(path)
+        self.git("config", "core.quotePath", "false")
+        self.invoke()
+        head = self.git("rev-parse", "HEAD")
+        branch = self.git("branch", "--show-current")
+        self.assertIn(path, sync.diff_paths(self.base, head))
+        self.assertIn(name, subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0"))
+        self.assertEqual(Path(path).read_bytes(), content)
+        self.git("switch", "dev")
+        self.git("branch", "-D", branch)
+        self.invoke([{"number": 42, "state": "open"}])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(Path(path).read_bytes(), content)
+        self.record_review.assert_not_called()
+
+    def test_non_utf8_conflict_name_hands_off_with_safe_reason_and_exact_patch(self):
+        name = "docs/新規資料.txt".encode("cp932")
+        path = Path(os.fsdecode(name))
+        os.chdir(self.root / "upstream")
+        path.write_bytes(b"upstream\n")
+        self.commit("upstream file")
+        self.git("tag", "-f", "v1.7.129")
+        os.chdir(self.root / "fork")
+        path.write_bytes(b"fork\n")
+        self.commit("fork file")
+        self.git("push", "origin", "dev")
+        self.git("config", "core.quotePath", "false")
+        with patch.object(sync.conflict_resolver, "Resolver") as resolver:
+            self.invoke()
+            resolver.assert_not_called()
+        reason, evidence = self.record_review.call_args.args[4:]
+        self.assertIn("Non-UTF-8", reason)
+        self.assertIn(repr(name), reason)
+        self.assertIn(name, evidence)
+        sync.upstream_review.evidence({"html_url": "pr"}, self.base, self.target, reason, evidence)
+        report = self.root / "runner-temp/upstream-review"
+        self.assertIn(reason, (report / "report.md").read_text(encoding="utf-8"))
+        self.assertEqual((report / "candidate.patch").read_bytes(), evidence)
+        self.assertEqual(path.read_bytes(), b"fork\n")
+        self.assertFalse(Path(".git/MERGE_HEAD").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_non_utf8_gradle_is_handed_off_before_rewriting_versions(self):
+        path = Path(sync.VERSION_FILE)
+        original = path.read_bytes()
+        os.chdir(self.root / "upstream")
+        path.write_bytes(path.read_bytes() + "// 説明\n".encode("cp932"))
+        self.commit("legacy Gradle encoding")
+        self.git("tag", "-f", "v1.7.129")
+        os.chdir(self.root / "fork")
+        with patch.object(sync.conflict_resolver, "Resolver") as resolver:
+            self.invoke()
+            resolver.assert_not_called()
+        self.assertIn("Non-UTF-8", self.record_review.call_args.args[4])
+        self.assertIn(sync.VERSION_FILE, self.record_review.call_args.args[4])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_optional_patch_failure_does_not_block_review_or_merge_cleanup(self):
+        Path("docs/guide.md").unlink()
+        self.commit("remove guide")
+        self.git("push", "origin", "dev")
+        diff = sync.git_diff
+
+        def fail_patch_only(*args):
+            if args == ("HEAD", "--"):
+                raise subprocess.CalledProcessError(128, ["git", "diff"])
+            return diff(*args)
+
+        with patch.object(sync, "git_diff", side_effect=fail_patch_only):
+            self.invoke()
+        self.assertIn("Unsupported conflict type", self.record_review.call_args.args[4])
+        self.assertEqual(self.record_review.call_args.args[5], b"")
+        self.assertFalse(Path(".git/MERGE_HEAD").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_pending_review_skips_codex_and_does_not_create_another_issue(self):
         self.pending_review.return_value = {"html_url": "https://github.com/ajctrl/Sumire/issues/43",

@@ -4,10 +4,11 @@ from pathlib import PurePosixPath
 import re
 
 
-VERSION = "sol-high-risk-review-v1"
+# Persisted in update commits and repair checkpoints.
+VERSION = "codex-validation-ten-repairs-v7"
 HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)"
-                  r"^=======\n(.*?)^>>>>>>> [^\n]*(?:\n|$)", re.M | re.S)
-MARKER = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})(?: |$)", re.M)
+                  r"^=======\r?\n(.*?)^>>>>>>> [^\n]*(?:\n|$)", re.M | re.S)
+MARKER = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})(?: |\r?$)", re.M)
 
 
 class ReviewRequired(RuntimeError):
@@ -42,9 +43,12 @@ def check_conflict(path, content):
     return kind
 
 
-def validate_replacements(path, content, replacements):
-    check_conflict(path, content)
-    if (not isinstance(replacements, list) or len(replacements) != len(list(HUNK.finditer(content)))
-            or any(not isinstance(value, str) or "\0" in value or MARKER.search(value)
-                   for value in replacements)):
-        stop(path, "invalid or unresolved replacements")
+def check_edits(conflicts, changes):
+    """Validate every resolution and related edit, including restored edits."""
+    for path, _ in conflicts:
+        value = changes.get(path)
+        if path not in changes or (value is not None and MARKER.search(value["text"])):
+            stop(path, "Codex did not resolve the conflict")
+    for path, value in changes.items():
+        if value is not None and MARKER.search(value["text"]):
+            stop(path, "Unresolved conflict markers in edited file")

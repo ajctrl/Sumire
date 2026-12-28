@@ -146,6 +146,72 @@ class StateTests(unittest.TestCase):
                 current.reserve(9000, 10000)
         self.assertEqual(sum(json.loads(current.file.read_text())["pending"].values()), 9000)
 
+    def test_superseded_updates_do_not_accumulate_edits_across_pauses(self):
+        repo, base = "ajctrl/Sumire", "a" * 40
+        current = state.RepairState()
+        current.data.update(used_tokens=123, cached_input_tokens=23)
+        reservation = current.reserve(2000, 10000)
+        with patch.object(state, "MAX_CHECKPOINT_BYTES", 16000):
+            for release in ("b" * 40, "c" * 40, "d" * 40):
+                current = state.RepairState()
+                current.prune_app_repairs(repo, base, release, latest=True)
+                task = f"{repo}:{base}:{release}:policy"
+                current.remember(release, task, edits={"guide": {"text": "a" * 5500, "executable": False}})
+        restored = state.RepairState()
+        self.assertEqual(list(restored.data["repairs"]), ["d" * 40])
+        self.assertEqual(restored.remaining(10000), 7877)
+        self.assertEqual(restored.data["cached_input_tokens"], 23)
+        self.assertEqual(restored.data["pending"], {reservation: 2000})
+        self.assertEqual(restored.data["revision"], 4)
+
+    def test_delayed_validation_preserves_other_releases_and_independent_tasks(self):
+        repo, base, upstream, head = "ajctrl/Sumire", "a" * 40, "b" * 40, "c" * 40
+        task = f"{repo}:{base}:{upstream}"
+        current = state.RepairState()
+        current.remember("app", task + ":policy", completed=True)
+        current.remember("other-release", f"{repo}:{base}:{'d'*40}:policy", transcript=["newer"])
+        current.remember("old-base", f"{repo}:{'e'*40}:{upstream}:policy", completed=True)
+        current.remember("old-head", f"{task}:validation:{'f'*40}:policy", failed_run="19")
+        current.remember("active", f"{task}:validation:{head}:policy", failed_run="20")
+        current.remember("actions", f"{repo}:actions-review:diff:automation:policy", transcript=["analysis"])
+        current.remember("other-repo", f"other/repo:{base}:{'d'*40}:policy", completed=True)
+        current.prune_app_repairs(repo, base, upstream, latest=False, head=head)
+        self.assertEqual(set(current.data["repairs"]), {"app", "other-release", "active", "actions", "other-repo"})
+        current.prune_app_repairs(repo, base, upstream, latest=True, head=head)
+        self.assertEqual(set(current.data["repairs"]), {"app", "active", "actions", "other-repo"})
+        self.assertEqual(current.data["repairs"]["active"]["failed_run"], "20")
+
+    def test_checkpoint_trims_old_history_before_losing_edits_or_budget(self):
+        current = state.RepairState()
+        current.data["used_tokens"] = 123
+        current.reserve(2000, 10000)
+        edits = {"資料.md": {"text": "修正済み\n", "executable": False}}
+        latest = [{"call_id": "new", "output": "確認済み\n"}, {"output": "last"}]
+        current.remember("review", "app", edits=edits, transcript=[])
+        current.remember("other", "actions", transcript=["old analysis" * 100])
+        current.remember("pending", "app", failed_run="42")
+        with patch.object(state, "MAX_CHECKPOINT_BYTES", 700):
+            current.remember("review", "app", edits=edits, transcript=["古い調査" * 100] + latest)
+            self.assertLessEqual(current.file.stat().st_size, state.MAX_CHECKPOINT_BYTES)
+        restored = state.RepairState()
+        self.assertEqual(restored.remaining(10000), 7877)
+        self.assertEqual(restored.data["repairs"]["pending"]["failed_run"], "42")
+        self.assertEqual(restored.data["repairs"]["review"]["edits"], edits)
+        self.assertEqual(restored.data["repairs"]["review"]["transcript"], latest)
+        self.assertEqual(restored.data["repairs"]["other"]["transcript"], [])
+
+    def test_oversize_mandatory_data_cannot_replace_a_restorable_checkpoint(self):
+        current = state.RepairState()
+        current.reserve(2000, 10000)
+        before = current.file.read_bytes()
+        current.remote = True
+        with patch.object(state, "MAX_CHECKPOINT_BYTES", 500), patch.object(state.subprocess, "run") as upload:
+            with self.assertRaisesRegex(ValueError, "restore limit"):
+                current.remember("app", "app", edits={"file": {"text": "大" * 500, "executable": False}})
+            upload.assert_not_called()
+        self.assertEqual(current.file.read_bytes(), before)
+        self.assertEqual(state.RepairState().remaining(10000), 8000)
+
     def test_checkpoint_slots_keep_last_good_state_during_interrupted_upload(self):
         sdk = self.root / "sdk.cjs"
         inventory = self.root / "artifacts.json"

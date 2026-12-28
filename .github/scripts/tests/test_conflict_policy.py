@@ -13,6 +13,12 @@ def conflict(ours="fork\n", base="old\n", theirs="upstream\n"):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_crlf_hunks_and_unresolved_markers_are_detected_without_conversion(self):
+        original = conflict().replace("\n", "\r\n")
+        policy.check_conflict("app/build.gradle", original)
+        with self.assertRaises(policy.ReviewRequired):
+            policy.check_edits([], {"helper.kt": {"text": "code\r\n=======\r\n"}})
+
     def test_application_tests_build_and_sensitive_topics_are_not_blanket_blocked(self):
         for path in ("app/build.gradle", "gradle/libs.versions.toml", "app/src/main/AndroidManifest.xml",
                      "app/src/main/java/Feature.kt", "app/src/test/java/FeatureTest.kt",
@@ -20,12 +26,22 @@ class PolicyTests(unittest.TestCase):
                      ".gitattributes", "app/src/main/res/values/strings.xml"):
             with self.subTest(path=path):
                 self.assertEqual(policy.check_conflict(path, conflict()), "text")
-                policy.validate_replacements(path, conflict(), ["valid merged content\n"])
 
     def test_large_code_hunks_and_many_hunks_are_not_arbitrarily_blocked(self):
         code = '    val value = "clipboard permission"\n' * 50
         policy.check_conflict("app/src/main/java/Feature.kt", conflict(code) * 5)
-        policy.validate_replacements("app/src/main/java/Feature.kt", conflict(), [code])
+
+    def test_missing_or_unresolved_edits_require_review(self):
+        conflicts = [("Feature.kt", conflict())]
+        merged = {"text": "merged\n", "executable": False}
+        invalid = {"text": "<<<<<<< HEAD\n", "executable": False}
+        for changes in ({}, {"Feature.kt": invalid}, {"Feature.kt": merged, "Other.kt": invalid}):
+            with self.subTest(changes=changes), self.assertRaises(policy.ReviewRequired):
+                policy.check_edits(conflicts, changes)
+
+    def test_resolution_may_delete_a_file_or_add_related_code(self):
+        conflicts = [("Feature.kt", conflict())]
+        policy.check_edits(conflicts, {"Feature.kt": None, "Other.kt": {"text": "new", "executable": False}})
 
     def test_automation_noncanonical_binary_and_malformed_conflicts_require_review(self):
         for path in (".github/workflows/android.yml", ".git/config", "../Feature.kt", "/Feature.kt",
@@ -36,11 +52,6 @@ class PolicyTests(unittest.TestCase):
                         conflict(conflict())):
             with self.subTest(content=content), self.assertRaises(policy.ReviewRequired):
                 policy.check_conflict("Feature.kt", content)
-
-    def test_invalid_generated_replacements_still_require_review(self):
-        for replacements in ([], ["first", "extra"], ["<<<<<<< HEAD\n"], ["a\0b"], [None]):
-            with self.subTest(replacements=replacements), self.assertRaises(policy.ReviewRequired):
-                policy.validate_replacements("Feature.kt", conflict(), replacements)
 
 
 if __name__ == "__main__":

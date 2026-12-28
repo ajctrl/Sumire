@@ -21,10 +21,13 @@ def verify_apk(apk, revision):
 def verify_tag(tag, revision):
     ref = f'refs/tags/{tag}'
     output = subprocess.check_output(
-        ['git', 'ls-remote', '--exit-code', 'origin', ref, f'{ref}^{{}}'], text=True)
-    refs = dict(line.split()[::-1] for line in output.splitlines())
+        ['git', 'ls-remote', '--exit-code', 'origin', ref, f'{ref}^{{}}'])
+    # A ref name is a byte string. Decode only the selected Git object ID.
+    refs = {name: oid for oid, name in (line.split(b'\t', 1) for line in output.splitlines())}
     # Annotated tags have a tag-object SHA and a separate peeled commit SHA.
-    actual = refs.get(f'{ref}^{{}}', refs.get(ref))
+    key = ref.encode('utf-8')
+    oid = refs.get(key + b'^{}', refs.get(key))
+    actual = oid.decode('ascii') if oid else None
     if actual != revision:
         raise ValueError(f'{tag}: public tag points to {actual}, expected {revision}; publish a new version/tag')
     print(f'{tag}: public tag matches {revision}')
