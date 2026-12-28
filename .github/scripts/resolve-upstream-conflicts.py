@@ -23,7 +23,8 @@ HUNK = re.compile(r"^<<<<<<< [^\n]*\n.*?^>>>>>>> [^\n]*(?:\n|$)", re.M | re.S)
 MARKER = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})(?: |$)", re.M)
 # Shared settings for the API resolver and Codex worker.
 # When changing models, set the limits to that model's specifications.
-DEFAULT_MODEL = "gpt-6.2-sol"
+DEFAULT_MODEL = "gpt-6.3-astra"
+REASONING_EFFORT = "medium"
 MODEL_CONTEXT_WINDOW = 1_050_000
 MODEL_MAX_OUTPUT_TOKENS = 128_000
 TOKEN_MARGIN = 256
@@ -60,6 +61,7 @@ class Resolver:
     def __init__(self, task="standalone"):
         self.key = os.environ.get("OPENAI_API_KEY", "")
         self.model = DEFAULT_MODEL
+        self.reasoning_effort = REASONING_EFFORT
         self.limit = int(os.environ.get("OPENAI_DAILY_TOKEN_BUDGET") or "200000")
         self.calls = 0
         self.task = task + ":" + policy.VERSION
@@ -167,7 +169,7 @@ class Resolver:
         self.calls += 1
         response = self.request("responses", dict(
             payload, max_output_tokens=output_limit, store=False,
-            reasoning={"effort": "high"}))
+            reasoning={"effort": self.reasoning_effort}))
         self.state.settle(reservation, response)
         self.state.save()
         if (response.get("status") == "incomplete" and

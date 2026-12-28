@@ -20,7 +20,7 @@ Actions の **Sync upstream release → Run workflow** でも実行できます�
 - 手動のフォーク版（例: `1.7.128.2`）は定期実行では公開しません。
 - 手動版の後に新しい上流が出た場合、`app/build.gradle` のバージョン名は新しい上流に合わせ、
   `versionCode` は上流値と現在のフォーク値+1の大きい方にします。バージョン番号だけの競合は処理しますが、
-  その他のテキスト競合はsol-highで解決し、大きな変更・破壊的な変更は人の確認待ちにします。
+  その他のテキスト競合はCodexで解決し、大きな変更・破壊的な変更は人の確認待ちにします。
   自動解決後に競合がなければ、そのままフォーク整合性チェックと全CI検証へ進みます。
 
 ## GitHub Actions の変更は別のPRで手動確認
@@ -71,8 +71,11 @@ Ready または手動編集後も、そのPRが対象にしているタグ・コ
 モデルが人の判断を必要とした場合は停止します。検証失敗時は別の準備実行で修復し、日次予算切れは一時中断します。進展がない場合や判断が必要な場合は人へ引き継ぎます。
 Codexによる修復が必要な場合はAPIキーが必要です。
 手動で修復・再開する場合は **Sync upstream release → Run workflow → dev** で起動します。
-モデルを変更する場合は `.github/scripts/resolve-upstream-conflicts.py` の `DEFAULT_MODEL` 定数を編集します。推論設定はhighを使います。
-公式Codex CLI `0.169.0` をActionsでインストールし、`codex exec` を使います。
+競合解決、CI失敗時の修復、変更全体のレビュー、Actions の影響分析には
+`gpt-6.3-astra` を推論強度 `medium` で使います。
+モデルと推論強度は `.github/scripts/resolve-upstream-conflicts.py` の
+`DEFAULT_MODEL` と `REASONING_EFFORT` で指定します。
+公式Codex CLI `0.180.0` をActionsでインストールし、`codex exec` を使います。
 `project_doc_max_bytes=0` でプロジェクト指示の自動読込を無効にします。
 `AGENTS.md` と `AGENTS.override.md` は作業コピーに残し、必要な技術情報だけを資料として参照します。
 Codexが必要なファイルを読み、隔離した作業コピーを直接編集します。JSONは完了・確認待ち・理由の報告だけに使います。

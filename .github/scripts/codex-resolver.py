@@ -72,7 +72,8 @@ class Gateway(HTTPServer):
         resolver = self.resolver
         # The agent cannot change the selected model, reasoning, retention, or
         # output allowance. Count each tool round's entire input independently.
-        payload.update(model=resolver.model, reasoning={"effort": "high"}, stream=False, store=False)
+        payload.update(model=resolver.model, reasoning={"effort": resolver.reasoning_effort},
+                       stream=False, store=False)
         counted = {k: v for k, v in payload.items() if k in (
             "model", "input", "instructions", "tools", "tool_choice", "text", "reasoning")}
         count = resolver.request("responses/input_tokens", counted)["input_tokens"]
@@ -271,7 +272,8 @@ class Resolver(transport.Resolver):
                     edits.apply(workspace, progress["edits"])
                 (root / "schema.json").write_text(json.dumps(payload["text"]["format"]["schema"]))
                 (home / "config.toml").write_text(
-                    'model_provider = "budget"\nmodel_reasoning_effort = "high"\n'
+                    'model_provider = "budget"\n'
+                    f'model_reasoning_effort = "{self.reasoning_effort}"\n'
                     '[model_providers.budget]\nname = "Budget gateway"\nwire_api = "responses"\n'
                     f'base_url = "http://127.0.0.1:{gateway.server_port}/v1"\n'
                     'env_key = "SUMIRE_GATEWAY_TOKEN"\nrequest_max_retries = 0\nstream_max_retries = 0\nstream_idle_timeout_ms = 1000000\n'

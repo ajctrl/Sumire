@@ -34,10 +34,13 @@ class ResolverTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.client = resolver.Resolver()
 
-    def test_model_uses_shared_constant_even_with_legacy_environment_variable(self):
+    def test_model_uses_shared_settings_even_with_legacy_environment_variable(self):
         with patch.object(resolver, "DEFAULT_MODEL", "configured-default"), \
+                patch.object(resolver, "REASONING_EFFORT", "configured-effort"), \
                 patch.dict(os.environ, OPENAI_MODEL="legacy-model"):
-            self.assertEqual(resolver.Resolver().model, "configured-default")
+            client = resolver.Resolver()
+            self.assertEqual(client.model, "configured-default")
+            self.assertEqual(client.reasoning_effort, "configured-effort")
 
     def test_only_conflict_hunks_change_and_output_is_bounded(self):
         source = "before\n" + CONFLICT + "middle\n" + CONFLICT + "after\n"
@@ -48,7 +51,8 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(request.call_args_list[0].args[0], "responses/input_tokens")
         payload = request.call_args_list[1].args[1]
         self.assertEqual(payload["max_output_tokens"], 19644)
-        self.assertEqual(payload["reasoning"], {"effort": "high"})
+        self.assertEqual(payload["model"], resolver.DEFAULT_MODEL)
+        self.assertEqual(payload["reasoning"], {"effort": resolver.REASONING_EFFORT})
         self.assertNotIn("tools", payload)
         self.assertFalse(payload["store"])
         self.assertEqual(json.loads(self.ledger.read_text())["used_tokens"], 300)
@@ -251,7 +255,7 @@ class ResolverTests(unittest.TestCase):
                         self.client.assess_update(diff)
                 else:
                     self.client.assess_update(diff)
-                self.assertEqual(request.call_args.args[1]["reasoning"], {"effort": "high"})
+                self.assertEqual(request.call_args.args[1]["reasoning"], {"effort": resolver.REASONING_EFFORT})
             with patch.object(self.client, "request") as request:
                 if review:
                     with self.assertRaisesRegex(RuntimeError, "大規模"):

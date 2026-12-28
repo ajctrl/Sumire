@@ -4,7 +4,7 @@ from pathlib import PurePosixPath
 import re
 
 
-VERSION = "sol-high-risk-review-v1"
+VERSION = "risk-review-v2"
 HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)"
                   r"^=======\n(.*?)^>>>>>>> [^\n]*(?:\n|$)", re.M | re.S)
 MARKER = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})(?: |$)", re.M)

@@ -61,7 +61,7 @@ class GatewayTests(unittest.TestCase):
         for generation in generations:
             self.assertEqual(generation["model"], bridge.transport.DEFAULT_MODEL)
             self.assertEqual(generation["max_output_tokens"], 128000)
-            self.assertEqual(generation["reasoning"], {"effort": "high"})
+            self.assertEqual(generation["reasoning"], {"effort": bridge.transport.REASONING_EFFORT})
             self.assertFalse(generation["store"])
 
     def test_daily_exhaustion_blocks_generation_and_unknown_response_keeps_reservation(self):
@@ -129,6 +129,9 @@ class GatewayTests(unittest.TestCase):
                 self.assertNotIn("not-real", " ".join(command))
                 self.assertNotIn("private-github-token", " ".join(command))
                 copy = kwargs["cwd"]
+                self.assertEqual(command[command.index("--model") + 1], bridge.transport.DEFAULT_MODEL)
+                self.assertIn(f'model_reasoning_effort = "{bridge.transport.REASONING_EFFORT}"',
+                              (copy.parent / "home/config.toml").read_text())
                 self.assertEqual((copy / "Feature.kt").read_text(), "source context")
                 self.assertEqual(command[command.index("-c") + 1], "project_doc_max_bytes=0")
                 self.assertEqual((copy / "AGENTS.md").read_text(), "fixture project instructions")
