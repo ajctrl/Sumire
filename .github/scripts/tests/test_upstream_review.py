@@ -26,7 +26,8 @@ class ReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, RUNNER_TEMP=directory), \
                 patch.object(review, 'api', side_effect=api), \
                 patch.object(review, 'report_branch', return_value='upstream-review/test'):
-            first = review.record('ajctrl/Sumire', 'a'*40, 'b'*40, 'v1.7.150', 'history diverged', 'candidate diff')
+            raw = "+日本語  \r\n".encode("shift_jis") + b"\xff\n"
+            first = review.record('ajctrl/Sumire', 'a'*40, 'b'*40, 'v1.7.150', 'history diverged', raw)
             pulls[0]['state'] = 'closed'
             second = review.record('ajctrl/Sumire', 'a'*40, 'b'*40, 'v1.7.150', 'same update')
             self.assertEqual(first['html_url'], second['html_url'])
@@ -34,7 +35,7 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(writes[0]["draft"])
             evidence = Path(directory) / 'upstream-review'
             self.assertIn('same update', (evidence/'report.md').read_text())
-            self.assertEqual((evidence/'candidate.patch').read_text(), 'candidate diff')
+            self.assertEqual((evidence/'candidate.patch').read_bytes(), raw)
 
     def test_report_branch_is_review_only_and_preserves_worktree_and_index(self):
         old = Path.cwd()

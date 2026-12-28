@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -140,6 +141,26 @@ class RepairIntegrationTests(fixtures.MergeFixture):
         with patch.dict(os.environ, OPENAI_BUDGET_FILE=str(self.root / "ledger")):
             self.invoke([{"number": 42, "state": "open"}])
         self.assertEqual(self.git("rev-parse", "HEAD"), repaired)
+
+    def test_successful_repair_never_materializes_the_full_shift_jis_patch(self):
+        content = self.add_upstream_shift_jis()
+        self.candidate()
+        with patch.object(sync, "review_patch") as capture:
+            calls = self.resume({"fork.txt": {"text": "fixed\n", "executable": False}})
+            capture.assert_not_called()
+        self.assertEqual(calls.call_count, 2)
+        self.assertEqual(Path("docs/notes.txt").read_bytes(), content)
+        self.assertIn("full_validation=true", (self.root / "outputs").read_text())
+
+    def test_validation_handoff_attaches_exact_failed_candidate_despite_local_edits(self):
+        content = self.add_upstream_shift_jis()
+        self.candidate()
+        expected = subprocess.check_output(["git", "diff", self.base, self.head, "--"])
+        self.assertIn(b"+" + content, expected)
+        self.resume({"app/build.gradle": {"text": 'versionName "1.7.129"\nversionCode 999\n', "executable": False}})
+        self.record_review.assert_called_once()
+        self.assertEqual(self.record_review.call_args.args[5], expected)
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
 
     def test_stale_candidate_never_calls_codex_or_pushes(self):
         self.candidate()

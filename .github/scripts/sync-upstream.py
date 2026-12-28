@@ -41,6 +41,29 @@ def git(*args):
     return run("git", *args).stdout.strip()
 
 
+def git_diff(*args):
+    """Keep Git's exact bytes, including non-UTF-8 content and trailing whitespace."""
+    return subprocess.check_output(["git", "diff", "--no-ext-diff", "--no-textconv", *args])
+
+
+def diff_paths(*args):
+    paths = git_diff("--name-only", "-z", *args)
+    return [os.fsdecode(path) for path in paths.split(b"\0") if path]
+
+
+def diff_summary(*revisions):
+    return git_diff("--shortstat", *revisions, "--").decode("utf-8", errors="replace").strip()
+
+
+def review_patch(*revisions):
+    # A missing optional attachment must not prevent the review handoff.
+    try:
+        return git_diff(*revisions, "--")
+    except subprocess.CalledProcessError:
+        print("::warning::Could not capture candidate.patch for human review")
+        return b""
+
+
 def api(path):
     return json.loads(run("gh", "api", path).stdout)
 
@@ -131,9 +154,7 @@ def merge_upstream(upstream, explicit_base=None):
                  original, "--", "HEAD", target, check=False)
     if merged.returncode not in (0, 1):
         merged.check_returncode()
-    # -z preserves literal names, including Japanese text and whitespace.
-    paths = subprocess.check_output(["git", "diff", "--name-only", "--diff-filter=U", "-z"])
-    return merged, [os.fsdecode(path) for path in paths.split(b"\0") if path]
+    return merged, diff_paths("--diff-filter=U")
 
 
 def prepare_conflicts(conflicts):
@@ -148,7 +169,10 @@ def prepare_conflicts(conflicts):
                 any(line.split()[0] not in ("100644", "100755") for line in modes)
                 or not file.is_file() or file.is_symlink()):
             raise conflict_resolver.policy.ReviewRequired(f"Unsupported conflict type: {path}")
-        content = file.read_text()
+        try:
+            content = file.read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise conflict_resolver.policy.ReviewRequired(f"Non-UTF-8 conflict: {path}") from error
         conflict_resolver.policy.check_conflict(path, content)
         prepared.append((path, content))
     return prepared
@@ -217,7 +241,7 @@ def prepare(context):
             if merged.returncode and not conflicts:
                 raise RuntimeError(f"Upstream merge failed: {merged.stderr}")
             # A separate draft tracks the original upstream .github diff.
-            if any(p.startswith(".github/") for p in conflicts) or git("diff", "HEAD", "--", *PROTECTED):
+            if any(p.startswith(".github/") for p in conflicts) or diff_paths("HEAD", "--", *PROTECTED):
                 raise conflict_resolver.policy.ReviewRequired("Update changes fork automation; manual review required")
             Path(VERSION_FILE).write_text(merged_gradle)
             conflicts = [p for p in conflicts if p != VERSION_FILE]
@@ -230,15 +254,14 @@ def prepare(context):
                 resolver = conflict_resolver.Resolver(task=task, revisions=(base, upstream))
                 if not resolver.enabled:
                     raise RuntimeError(f"Manual upstream merge required:\n{conflicts}")
-                overview = {"base": base, "upstream": upstream,
-                            "summary": git("diff", "--shortstat", "HEAD", "--")}
+                overview = {"base": base, "upstream": upstream, "summary": diff_summary("HEAD")}
                 changed = resolver.repair_update(prepared, overview=overview)
                 _, fork_code = release_versions.version_info(git("show", f"{base}:{VERSION_FILE}"))
                 name, upstream_code = release_versions.version_info(git("show", f"{upstream}:{VERSION_FILE}"))
                 Path(VERSION_FILE).write_text(release_versions.replace_version_info(
                     Path(VERSION_FILE).read_text(), name, max(upstream_code, fork_code + 1)))
                 git("--literal-pathspecs", "add", "--all", "--", *changed, VERSION_FILE)
-            if git("diff", "HEAD", "--", *PROTECTED):
+            if diff_paths("HEAD", "--", *PROTECTED):
                 raise conflict_resolver.policy.ReviewRequired("Update changes fork automation; manual review required")
             run("python3", ".github/scripts/check-fork-invariants.py")
             if resolver is not None:
@@ -261,7 +284,7 @@ def prepare(context):
             return
         except Exception as error:
             if isinstance(error, conflict_resolver.policy.ReviewRequired):
-                context["patch"] = git("diff", "--no-ext-diff", "HEAD", "--")
+                context["patch"] = review_patch("HEAD")
             if run("git", "rev-parse", "--verify", "MERGE_HEAD", check=False).returncode == 0:
                 git("merge", "--abort")
             raise
@@ -312,8 +335,11 @@ def main():
     except conflict_resolver.policy.ReviewRequired as error:
         if "upstream" not in context:
             raise
+        # Failed CI refers to an immutable candidate, even after local repair edits.
+        if "candidate" in context:
+            context["patch"] = review_patch(context["base"], context["candidate"])
         issue = upstream_review.record(context["repo"], context["base"], context["upstream"],
-                                       context["tag"], str(error), context.get("patch", ""))
+                                       context["tag"], str(error), context.get("patch", b""))
         review_outcome(context, issue["html_url"])
 
 

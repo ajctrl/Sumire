@@ -110,7 +110,7 @@ def candidate_depth(sync, base, upstream, head, next_state):
         if (f"Sumire-Sync-Tree: {sync.git('rev-parse', current + '^{tree}')}" not in message
                 or f"Sumire-Conflict-Policy: {sync.conflict_resolver.policy.VERSION}" not in message
                 or json.loads(sync.git("show", f"{current}:{sync.STATE}")) != next_state
-                or sync.git("diff", base, current, "--", ".github", ":(exclude).github/upstream.json")):
+                or sync.diff_paths(base, current, "--", ".github", ":(exclude).github/upstream.json")):
             raise sync.conflict_resolver.policy.ReviewRequired("Existing update branch was modified")
         parents = sync.git("show", "-s", "--format=%P", current).split()
         if parents == [base, upstream]:
@@ -157,8 +157,7 @@ def resume(sync, run_id, context):
     sync.version(tag)
     if next_state["repository"] != sync.UPSTREAM or branch != f"upstream/{tag}-{base[:12]}":
         raise ValueError("Unexpected candidate identity")
-    context.update(repo=repo, base=base, upstream=upstream, tag=tag,
-                   patch=sync.git("diff", "--no-ext-diff", base, head))
+    context.update(repo=repo, base=base, upstream=upstream, tag=tag, candidate=head)
     existing = sync.upstream_review.find(repo, base, upstream)
     if existing:
         sync.upstream_review.evidence(existing, base, upstream, existing.get("body", ""))
@@ -182,17 +181,17 @@ def resume(sync, run_id, context):
         overview = {"base": base, "upstream": upstream, "candidate": head,
                     "repair_attempt": depth + 1, "validation_run": url,
                     "failures": evidence,
-                    "summary": sync.git("diff", "--shortstat", base, head)}
+                    "summary": sync.diff_summary(base, head)}
         try:
             changed = resolver.repair_update([], overview=overview)
         except sync.conflict_resolver.BudgetPaused:
             raise
         except (RuntimeError, ValueError) as error:
             raise sync.conflict_resolver.policy.ReviewRequired(f"Validation repair stopped: {error}") from error
-        if not changed or (not sync.git("diff", "--stat") and not sync.git("ls-files", "--others", "--exclude-standard")):
+        if not changed or (not sync.diff_paths() and not sync.git("ls-files", "--others", "--exclude-standard")):
             raise sync.conflict_resolver.policy.ReviewRequired(f"Repair made no changes. Logs: {url}")
         sync.git("--literal-pathspecs", "add", "--all", "--", *changed)
-        if sync.git("diff", "--cached", "--", ".github"):
+        if sync.diff_paths("--cached", "--", ".github"):
             raise sync.conflict_resolver.policy.ReviewRequired("Validation repair changes automation")
         if Path(sync.STATE).read_text() != sync.git("show", f"{head}:{sync.STATE}") + "\n":
             raise sync.conflict_resolver.policy.ReviewRequired("Validation repair changed upstream identity")

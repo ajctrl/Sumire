@@ -94,6 +94,16 @@ class MergeFixture(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-m", message)
 
+    def add_upstream_shift_jis(self):
+        content = "日本語の資料  \r\n".encode("shift_jis")
+        os.chdir(self.root / "upstream")
+        Path("docs/notes.txt").write_bytes(content)
+        self.commit("add Shift_JIS documentation")
+        self.git("tag", "-f", "v1.7.129")
+        self.target = self.git("rev-parse", "HEAD")
+        os.chdir(self.root / "fork")
+        return content
+
     def fake_run(self, *args, **kwargs):
         args = list(args)
         if args[:2] == ["git", "fetch"]:
@@ -483,8 +493,54 @@ class MergeTests(MergeFixture):
         outputs = (self.root / "outputs").read_text()
         self.assertIn("review_required=true", outputs)
         self.assertIn("changed=false", outputs)
-        self.assertIn("upstream update", self.record_review.call_args.args[5])
+        self.assertIn(b"upstream update", self.record_review.call_args.args[5])
         self.assertEqual(self.git("ls-remote", "--heads", "origin", "refs/heads/upstream/*"), "")
+
+    def test_review_patch_preserves_shift_jis_and_aborts_the_merge(self):
+        content = self.add_upstream_shift_jis()
+        Path("docs/guide.md").unlink()
+        self.commit("remove guide")
+        self.git("push", "origin", "dev")
+        self.invoke()
+        self.record_review.assert_called_once()
+        self.assertIn(b"+" + content, self.record_review.call_args.args[5])
+        self.assertFalse(Path(".git/MERGE_HEAD").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_shift_jis_conflict_requires_review_without_transcoding(self):
+        content = self.add_upstream_shift_jis()
+        path = Path("docs/notes.txt")
+        original = "フォーク資料\n".encode("shift_jis")
+        path.write_bytes(original)
+        self.commit("add conflicting notes")
+        self.git("push", "origin", "dev")
+        with patch.object(sync.conflict_resolver, "Resolver") as resolver:
+            self.invoke()
+            resolver.assert_not_called()
+        reason, evidence = self.record_review.call_args.args[4:]
+        self.assertIn("Non-UTF-8 conflict: docs/notes.txt", reason)
+        self.assertIn(content, evidence)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(Path(".git/MERGE_HEAD").exists())
+
+    def test_optional_patch_failure_does_not_block_review_or_merge_cleanup(self):
+        Path("docs/guide.md").unlink()
+        self.commit("remove guide")
+        self.git("push", "origin", "dev")
+        diff = sync.git_diff
+
+        def fail_patch_only(*args):
+            if args == ("HEAD", "--"):
+                raise subprocess.CalledProcessError(128, ["git", "diff"])
+            return diff(*args)
+
+        with patch.object(sync, "git_diff", side_effect=fail_patch_only):
+            self.invoke()
+        self.assertIn("Unsupported conflict type", self.record_review.call_args.args[4])
+        self.assertEqual(self.record_review.call_args.args[5], b"")
+        self.assertFalse(Path(".git/MERGE_HEAD").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_pending_review_skips_codex_and_does_not_create_another_issue(self):
         self.pending_review.return_value = {"html_url": "https://github.com/ajctrl/Sumire/issues/43",

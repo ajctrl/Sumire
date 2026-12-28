@@ -59,7 +59,7 @@ def report_branch(base, upstream, tag, body):
     return branch
 
 
-def record(repo, base, upstream, tag, reason, patch=""):
+def record(repo, base, upstream, tag, reason, patch=b""):
     existing = find(repo, base, upstream)
     if existing is None:
         url = f"https://github.com/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
@@ -79,7 +79,7 @@ def record(repo, base, upstream, tag, reason, patch=""):
     return existing
 
 
-def evidence(pull, base, upstream, reason, patch=""):
+def evidence(pull, base, upstream, reason, patch=b""):
     directory = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "upstream-review"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "report.md").write_text(
@@ -87,4 +87,4 @@ def evidence(pull, base, upstream, reason, patch=""):
         f"Base: {base}\nUpstream: {upstream}\n\n"
         "Candidate patch is inspection-only and may contain unresolved conflicts.\n", encoding="utf-8")
     if patch:
-        (directory / "candidate.patch").write_text(patch, encoding="utf-8")
+        (directory / "candidate.patch").write_bytes(patch)

@@ -199,8 +199,7 @@ def update_report(pull, head, comment, previous, proposal):
 
 
 def actions_diff(start, end):
-    return subprocess.check_output(["git", "diff", "--no-ext-diff", "--no-renames", "--full-index",
-                                    start, end, "--", ".github"])
+    return sync.git_diff("--no-renames", "--full-index", start, end, "--", ".github")
 
 
 def fetch_tag(tag):
@@ -284,7 +283,7 @@ def prepare_branch(base, start, branch, latest):
     if sync.git("ls-remote", "--heads", "origin", ref):
         sync.git("fetch", "--no-tags", "origin", ref)
         parent = sync.git("rev-parse", "FETCH_HEAD")
-        paths = sync.git("diff", "--name-only", f"{base}...{parent}")
+        paths = sync.diff_paths(f"{base}...{parent}")
         pull = branch.pull
         target = f"PR #{pull['number']}" if pull else branch.name
         try:
@@ -293,7 +292,7 @@ def prepare_branch(base, start, branch, latest):
             warn(f"{target} の確認記録と本家タグのコミットが一致しないか、照合できません。"
                  f"マージ前に {CHECKPOINT} を確認してください。")
             return
-        if paths != CHECKPOINT or (pull and (not pull["draft"] or not still_draft(pull, parent))):
+        if paths != [CHECKPOINT] or (pull and (not pull["draft"] or not still_draft(pull, parent))):
             # Audit the actual proposal, not a potentially newer upstream release.
             if not branch.comment or not branch.comment["body"].startswith(proposed.report_marker):
                 warn(f"{target} の専用コメントと確認記録が一致しません。マージ前に "
