@@ -130,6 +130,9 @@ class GatewayTests(unittest.TestCase):
                 "commit", "-m", "worker fixture")
             git("config", "http.extraheader", "private-github-token")
             head = git("rev-parse", "HEAD")
+            (source / ".agents").mkdir()
+            (source / ".agents/notes.md").write_text("staged content")
+            git("add", "--force", ".agents/notes.md")
             self.resolver.revisions = (head, head)
             worker = Mock(failure=None, token="gateway-only", server_port=12345)
 
@@ -150,7 +153,14 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(command[command.index("-c") + 1], "project_doc_max_bytes=0")
                 self.assertEqual((copy / "AGENTS.md").read_text(), "fixture project instructions")
                 self.assertNotIn("fixture project instructions", kwargs["input"])
-                self.assertIn("git diff", kwargs["input"])
+                self.assertIn("git diff --cached --stat review-base", kwargs["input"])
+                self.assertIn("git diff --cached review-base -- <path>", kwargs["input"])
+                self.assertNotIn("git diff review-base", kwargs["input"])
+                self.assertFalse((copy / ".agents").exists())
+                self.assertEqual(git("-C", str(copy), "diff", "--name-only", "review-base"), "")
+                self.assertEqual(git("-C", str(copy), "diff", "--cached", "--name-only", "review-base"),
+                                 ".agents/notes.md")
+                self.assertEqual(git("-C", str(copy), "show", ":.agents/notes.md"), "staged content")
                 self.assertNotIn("private-github-token", (copy / ".git/config").read_text())
                 self.assertFalse((copy / ".git/config").stat().st_mode & 0o022)
                 self.assertEqual(git("-C", str(copy), "rev-parse", "review-base"), head)
@@ -165,7 +175,7 @@ class GatewayTests(unittest.TestCase):
                     patch.object(bridge, "Gateway", return_value=worker), \
                     patch.object(bridge.pwd, "getpwnam", return_value=Mock(pw_uid=65534, pw_gid=65534)), \
                     patch.object(bridge.subprocess, "run", side_effect=run):
-                self.assertEqual(self.resolver.complete(self.payload, "Feature.kt"),
+                self.assertEqual(self.resolver.complete(self.payload, "complete update"),
                                  {"requires_review": False})
 
     def test_paused_worker_keeps_restored_edits_and_the_latest_transcript(self):

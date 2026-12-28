@@ -81,8 +81,7 @@ jobs:
           retention-days: 14
 
   actions-review:
-    # Use a clean dev checkout and the remaining daily budget after app repairs.
-    # This job cannot supply the sync plan or block its validation/publication.
+    # Publish the manual diff even when preparation fails or pauses.
     needs: prepare
     if: >-
       !cancelled() && github.repository == 'ajctrl/Sumire' &&
@@ -100,6 +99,10 @@ jobs:
           ref: dev
           fetch-depth: 0
       - name: Install isolated Codex worker and checkpoint client
+        # Validation starts after this workflow. Keep its repair budget available.
+        if: >-
+          needs.prepare.result == 'success' &&
+          needs.prepare.outputs.changed == 'false' && needs.prepare.outputs.paused == 'false'
         run: bash .github/scripts/install-sync-worker.sh
         id: worker
         continue-on-error: true

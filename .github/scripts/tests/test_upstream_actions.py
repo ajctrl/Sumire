@@ -170,6 +170,44 @@ class ActionsReviewTests(unittest.TestCase):
         actions.review(self.state, "v1.0.1", self.start)
         self.assertFalse(self.pulls)
 
+    def test_analysis_tracks_fork_automation_but_ignores_app_sync(self):
+        with patch.object(actions, "analysis", side_effect=["old summary", "new summary"]) as analyze:
+            actions.review(self.state, "v1.0.2", self.second)
+            head = self.git("rev-parse", "origin/" + self.branch)
+            actions.sync.STATE.write_text('{"tag":"v1.0.3"}\n')
+            Path("application.kt").write_text("app update\n")
+            self.commit("sync app")
+            self.git("push", "origin", "dev")
+            actions.review(self.state, "v1.0.3", self.third)
+            self.assertEqual(analyze.call_count, 1)
+            self.workflow.write_text("changed fork policy\n")
+            self.commit("update fork automation")
+            self.git("push", "origin", "dev")
+            actions.review(self.state, "v1.0.3", self.third)
+            actions.review(self.state, "v1.0.3", self.third)
+            first, second = analyze.call_args_list
+            self.assertEqual(first.args[:2], second.args[:2])
+            self.assertNotEqual(first.args[2], second.args[2])
+        self.assertEqual(len(self.pulls), 1)
+        self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
+        self.assertEqual(len(self.comments[1]), 1)
+        self.assertIn("new summary", self.comments[1][0]["body"])
+        self.assertNotIn("old summary", self.comments[1][0]["body"])
+
+    def test_deferred_analysis_publishes_diff_without_spending_then_reuses_draft(self):
+        with patch.object(actions.sync.conflict_resolver, "Resolver", autospec=True) as resolver:
+            actions.review(self.state, "v1.0.1", self.first)
+            resolver.assert_not_called()
+            self.assertIn("pending -->", self.comments[1][0]["body"])
+            self.assertIn("-original", self.comments[1][0]["body"])
+            resolver.return_value.complete.return_value = {"summary": "analysis after validation"}
+            with patch.dict(os.environ, OPENAI_API_KEY="test"):
+                actions.review(self.state, "v1.0.1", self.first)
+            resolver.assert_called_once()
+        self.assertEqual(len(self.pulls), 1)
+        self.assertEqual(len(self.comments[1]), 1)
+        self.assertIn("analysis after validation", self.comments[1][0]["body"])
+
     def test_analysis_uses_read_only_resolver_from_confirmed_commit(self):
         with patch.dict(os.environ, OPENAI_API_KEY="test"), \
                 patch.object(actions.sync.conflict_resolver, "Resolver", autospec=True) as resolver:

@@ -87,10 +87,19 @@ def analysis(start, upstream, key):
     return result["summary"].strip()[:3000]
 
 
-def description(previous, proposal, summary=""):
+def automation_key():
+    # Each directory entry includes its entire subtree ID. An app sync only
+    # advances upstream.json, which does not affect the automation under review.
+    entries = subprocess.check_output(["git", "ls-tree", "-z", "HEAD:.github"])
+    relevant = (entry for entry in entries.split(b"\0")
+                if entry.partition(b"\t")[2] != sync.STATE.name.encode())
+    return hashlib.sha256(b"\0".join(relevant)).hexdigest()
+
+
+def description(previous, proposal, summary="", *, automation=None):
     start = previous["commit"]
     tag, upstream = proposal.tag, proposal.commit
-    status = "analyzed" if summary else "pending"
+    status = f"analyzed:{automation}" if summary else "pending"
     report = html.escape(summary[:3000], quote=False) or "未取得。下記の差分を確認してください。"
     patch = html.escape(proposal.diff) or "本家で変更が取り消され、現在の差分はありません。"
     if len(patch) > 46000:
@@ -158,7 +167,8 @@ def update_report(pull, head, comment, previous, proposal):
     number = pull["number"]
     if not still_draft(pull, head):
         return
-    if comment and comment["body"].startswith(f"{proposal.report_marker}analyzed -->"):
+    automation = automation_key()
+    if comment and comment["body"].startswith(f"{proposal.report_marker}analyzed:{automation} -->"):
         return
     pending = description(previous, proposal)
     if not comment:
@@ -167,10 +177,11 @@ def update_report(pull, head, comment, previous, proposal):
         comment = publish(f"issues/comments/{comment['id']}", {"body": pending}, "PATCH")
 
     # Only edit our own report. A maintainer can take over during analysis.
-    summary = analysis(previous["commit"], proposal.commit, proposal.key) if proposal.diff else ""
+    key = f"{proposal.key}:{automation}"
+    summary = analysis(previous["commit"], proposal.commit, key) if proposal.diff else ""
     if summary and still_draft(pull, head):
         publish(f"issues/comments/{comment['id']}", {
-            "body": description(previous, proposal, summary)}, "PATCH")
+            "body": description(previous, proposal, summary, automation=automation)}, "PATCH")
 
 
 def actions_diff(start, end):
