@@ -44,18 +44,16 @@ class CustomDirectInputTransitionTest {
     }
 
     private val editor = Editor()
-    // Initialize the original receiver captured by lazy delegates before Mockito copies it.
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val preferences = PreferenceManager.getDefaultSharedPreferences(context)
     private val service = spy(IMEService().apply {
+        preferences.edit().clear().commit()
+        AppPreference.init(context)
         appPreference = AppPreference
         zenzRuntimeClient = org.mockito.kotlin.mock()
-        ReflectionHelpers.setField(this, "runtimeInputSharedPreferences",
-            PreferenceManager.getDefaultSharedPreferences(
-                ApplicationProvider.getApplicationContext<Context>()))
+        // cursorSettings is lazy and captures the instance created before spying.
+        ReflectionHelpers.setField(this, "runtimeInputSharedPreferences", preferences)
     }).also {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        PreferenceManager.getDefaultSharedPreferences(context).edit().clear().commit()
-        AppPreference.init(context)
-        it.appPreference = AppPreference
         doReturn(editor).`when`(it).getCurrentInputConnection()
         ReflectionHelpers.callInstanceMethod<Unit>(it, "attachBaseContext",
             ClassParameter.from(Context::class.java, context))

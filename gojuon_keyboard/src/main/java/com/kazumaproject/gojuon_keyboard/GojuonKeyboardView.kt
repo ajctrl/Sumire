@@ -36,7 +36,9 @@ import androidx.core.view.isVisible
 import androidx.core.widget.ImageViewCompat
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.textview.MaterialTextView
+import com.kazumaproject.core.data.popup.PopupViewStyle
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyFaceDrawable
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.ui.skin.spaceConvertKeyStyle
 import com.kazumaproject.core.ui.font.KeyboardFontAware
@@ -384,7 +386,8 @@ class GojuonKeyboardView @JvmOverloads constructor(
     private val _gojuonCapsLockState = MutableStateFlow(GojuonCapsLockState())
     private val gojuonCapsLockState: StateFlow<GojuonCapsLockState> =
         _gojuonCapsLockState.asStateFlow()
-    private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var capsLockCollectJob: Job? = null
 
     private var isDynamicColorsEnable = false
 
@@ -564,7 +567,12 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
         //setMaterialYouTheme()
 
-        uiScope.launch {
+        startCapsLockCollection()
+    }
+
+    private fun startCapsLockCollection() {
+        if (capsLockCollectJob?.isActive == true) return
+        capsLockCollectJob = uiScope.launch {
             gojuonCapsLockState.collectLatest { state ->
                 Log.d("gojuonCapsLockState", "$state")
                 when (currentInputMode.get()) {
@@ -598,9 +606,6 @@ class GojuonKeyboardView @JvmOverloads constructor(
                         com.kazumaproject.core.R.drawable.gojuon_keyboard_center_bg_material
                     )
                 )
-                if (liquidGlassEnable) {
-                    it.setDrawableAlpha(liquidGlassKeyAlphaEnable)
-                }
             }
             allImageButtonKeys.forEach {
                 it.setBackgroundDrawable(
@@ -609,12 +614,10 @@ class GojuonKeyboardView @JvmOverloads constructor(
                         com.kazumaproject.core.R.drawable.ten_keys_side_bg_material
                     )
                 )
-                if (liquidGlassEnable) {
-                    it.setDrawableAlpha(liquidGlassKeyAlphaEnable)
-                }
             }
-            return
         }
+        allButtonKeys.forEach { it.setDrawableAlpha(liquidGlassKeyAlphaEnable) }
+        allImageButtonKeys.forEach { it.setDrawableAlpha(liquidGlassKeyAlphaEnable) }
     }
 
     /**
@@ -643,7 +646,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
         skinId: KeyboardSkinId = KeyboardSkinId.DEFAULT
     ) {
         // メンバ変数に代入
-        if (this.keyboardSkinId != skinId) { hideAllPopWindow() }
+        hideAllPopWindow()
         if (pointerPopups.isNotEmpty()) cancelActiveTouch(KeyTouchCancelReason.PointerInterrupted)
         skinColorRestorer.beforeSkinChange(this.keyboardSkinId, skinId)
         this.keyboardSkinId = skinId
@@ -662,7 +665,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
         this.customBorderEnable = customBorderEnable
         this.customBorderColor = customBorderColor
-        this.liquidGlassKeyAlphaEnable = liquidGlassKeyAlphaEnable
+        this.liquidGlassKeyAlphaEnable = if (liquidGlassEnable) liquidGlassKeyAlphaEnable.coerceIn(0, 255) else 255
         this.borderWidth = borderWidth
 
         LayoutInflater.from(context)
@@ -753,6 +756,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
                     view.background = normalDrawableState?.newDrawable()?.mutate()
                 }
                 view.setTextColor(normalColorStateList)
+                view.setDrawableAlpha(liquidGlassKeyAlphaEnable)
             }
 
             // 3. 特殊キーへの適用
@@ -769,6 +773,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
                     view.background = specialDrawableState?.newDrawable()?.mutate()
                 }
                 ImageViewCompat.setImageTintList(view, specialColorStateList)
+                view.setDrawableAlpha(liquidGlassKeyAlphaEnable)
             }
             KeyboardSkinRegistry.find(keyboardSkinId)?.let { skin ->
                 val spaceConvertStyle = skin.spaceConvertKeyStyle()
@@ -776,6 +781,11 @@ class GojuonKeyboardView @JvmOverloads constructor(
                     role = spaceConvertStyle.role)
                 ImageViewCompat.setImageTintList(keySpace,
                     ColorStateList.valueOf(spaceConvertStyle.textColor))
+                if (skin.hasActionKey) {
+                    keyEnter.background = skin.keyDrawable(resources,
+                        role = com.kazumaproject.core.ui.skin.SkinKeyRole.ACTION)
+                    ImageViewCompat.setImageTintList(keyEnter, ColorStateList.valueOf(skin.palette.actionText))
+                }
             }
 
         }
@@ -829,7 +839,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
         // --- C. StateListDrawable (Selector) にまとめる ---
         val stateListDrawable = android.graphics.drawable.StateListDrawable()
         stateListDrawable.addState(intArrayOf(android.R.attr.state_pressed), pressedLayer)
-        stateListDrawable.addState(intArrayOf(), idleLayer)
+        stateListDrawable.addState(intArrayOf(), KeyFaceDrawable(idleLayer))
 
         return stateListDrawable
     }
@@ -870,6 +880,11 @@ class GojuonKeyboardView @JvmOverloads constructor(
     }
 
 
+    private fun View.setModeKeyBackground(context: Context, drawableId: Int) {
+        background = ContextCompat.getDrawable(context, drawableId)
+        if (liquidGlassEnable) setDrawableAlpha(liquidGlassKeyAlphaEnable)
+    }
+
     /**
      * 現在のテーマ設定に基づいて、単一のキーのスタイル（背景とテキスト色）を更新します。
      * デフォルトテーマの場合は何もしません。
@@ -884,6 +899,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
         view.background =
             getDynamicNeumorphDrawable(bgColor, radius).constantState?.newDrawable()?.mutate()
+        view.setDrawableAlpha(liquidGlassKeyAlphaEnable)
 
         if (view is TextView) {
             view.setTextColor(textColor)
@@ -1045,20 +1061,30 @@ class GojuonKeyboardView @JvmOverloads constructor(
         applyPopupKeyboardFont()
     }
 
-    @SuppressLint("InflateParams")
+    private var popupStyle: PopupViewStyle? = null
+
+    fun setPopupColors(style: PopupViewStyle?) {
+        popupStyle = style
+        if (themeMode == "custom") setCustomThemePopup()
+    }
+
     private fun setCustomThemePopup() {
-        bubbleViewActive.setBubbleColor(manipulateColor(customSpecialKeyColor, 1.2f))
-        bubbleViewLeft.setBubbleColor(customKeyColor)
-        bubbleViewTop.setBubbleColor(customKeyColor)
-        bubbleViewRight.setBubbleColor(customKeyColor)
-        bubbleViewBottom.setBubbleColor(customKeyColor)
-        bubbleViewCenter.setBubbleColor(customKeyColor)
-        popTextActive.setTextColor(customSpecialKeyTextColor)
-        popTextTop.setTextColor(customKeyTextColor)
-        popTextLeft.setTextColor(customKeyTextColor)
-        popTextRight.setTextColor(customKeyTextColor)
-        popTextBottom.setTextColor(customKeyTextColor)
-        popTextCenter.setTextColor(customKeyTextColor)
+        val style = popupStyle.takeIf { keyboardSkinId.popupSkinId != keyboardSkinId }
+        val background = style?.backgroundColor ?: customKeyColor
+        val text = style?.textColor ?: customKeyTextColor
+        bubbleViewActive.setBubbleColor(style?.selectionColor ?: style?.backgroundColor
+            ?: manipulateColor(customSpecialKeyColor, 1.2f))
+        bubbleViewLeft.setBubbleColor(background)
+        bubbleViewTop.setBubbleColor(background)
+        bubbleViewRight.setBubbleColor(background)
+        bubbleViewBottom.setBubbleColor(background)
+        bubbleViewCenter.setBubbleColor(background)
+        popTextActive.setTextColor(style?.selectionTextColor ?: style?.textColor ?: customSpecialKeyTextColor)
+        popTextTop.setTextColor(text)
+        popTextLeft.setTextColor(text)
+        popTextRight.setTextColor(text)
+        popTextBottom.setTextColor(text)
+        popTextCenter.setTextColor(text)
     }
 
     fun setOnFlickListener(flickListener: FlickListener) {
@@ -1188,7 +1214,8 @@ class GojuonKeyboardView @JvmOverloads constructor(
                         return false
                     }
                     Log.d("ACTION_DOWN: ", "${gojuonCapsLockState.value}")
-                    longPressJob = CoroutineScope(Dispatchers.Main).launch {
+                    longPressJob?.cancel()
+                    longPressJob = uiScope.launch {
                         delay(longPressTimeout)
                         if (pressedKey.key != Key.NotSelected) {
                             longPressListener?.onLongPress(pressedKey.key)
@@ -1454,7 +1481,8 @@ class GojuonKeyboardView @JvmOverloads constructor(
                             },
                         )
                         setKeyPressed()
-                        longPressJob = CoroutineScope(Dispatchers.Main).launch {
+                        longPressJob?.cancel()
+                        longPressJob = uiScope.launch {
                             delay(longPressTimeout)
                             if (pressedKey.key != Key.NotSelected) {
                                 longPressListener?.onLongPress(pressedKey.key)
@@ -1553,9 +1581,19 @@ class GojuonKeyboardView @JvmOverloads constructor(
         return false
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (uiScope.coroutineContext[Job]?.isActive != true) {
+            uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+        }
+        startCapsLockCollection()
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         release()
+        capsLockCollectJob?.cancel()
+        capsLockCollectJob = null
         uiScope.cancel()
     }
 
@@ -1673,7 +1711,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
     private fun showLongPressPresentation(guide: View?) {
         if (!independentMultiTouchForCurrentGesture || !longPressPresentationShown) {
-            skinLongPress.show(this, keyboardSkinId, guide)
+            skinLongPress.show(this, keyboardSkinId.popupSkinId, guide)
             longPressPresentationShown = true
         }
     }
@@ -1739,6 +1777,8 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
         pointerPopups.keys.toList().forEach(::releasePointerPopups)
         resetLongPressAction()
+        skinGuidePopup?.dismiss()
+        clearLongPressPresentation()
         resetAllKeys()
 
         if (::popupWindowActive.isInitialized) {
@@ -3630,7 +3670,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
                 popupWindowActive.setPopUpWindowFlickTap(
                     context, bubbleViewActive, it
                 )
-                if (keyboardSkinId == KeyboardSkinId.DEFAULT) Blur.applyBlurEffect(this, 8f)
+                if (keyboardSkinId.popupSkinId == KeyboardSkinId.DEFAULT) Blur.applyBlurEffect(this, 8f)
             }
         }
     }
@@ -4085,12 +4125,12 @@ class GojuonKeyboardView @JvmOverloads constructor(
                     if (gojuonCapsLockState.value.capsLockOn || gojuonCapsLockState.value.shiftOn) {
                         if (themeMode == "default") {
                             if (isDynamicColorsEnable) {
-                                binding.key5.background = ContextCompat.getDrawable(
+                                binding.key5.setModeKeyBackground(
                                     this@GojuonKeyboardView.context,
                                     com.kazumaproject.core.R.drawable.selector_corner_bottom_left_material
                                 )
                             } else {
-                                binding.key5.background = ContextCompat.getDrawable(
+                                binding.key5.setModeKeyBackground(
                                     this@GojuonKeyboardView.context,
                                     com.kazumaproject.core.R.drawable.selector_corner_bottom_left
                                 )
@@ -4103,12 +4143,12 @@ class GojuonKeyboardView @JvmOverloads constructor(
                     if (gojuonCapsLockState.value.zenkakuOn) {
                         if (themeMode == "default") {
                             if (isDynamicColorsEnable) {
-                                binding.key55.background = ContextCompat.getDrawable(
+                                binding.key55.setModeKeyBackground(
                                     this@GojuonKeyboardView.context,
                                     com.kazumaproject.core.R.drawable.selector_corner_bottom_right_material
                                 )
                             } else {
-                                binding.key55.background = ContextCompat.getDrawable(
+                                binding.key55.setModeKeyBackground(
                                     this@GojuonKeyboardView.context,
                                     com.kazumaproject.core.R.drawable.selector_corner_bottom_right
                                 )
@@ -4189,7 +4229,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
                     if (themeMode == "default") {
                         if (isDynamicColorsEnable) {
-                            key55.background = ContextCompat.getDrawable(
+                            key55.setModeKeyBackground(
                                 this@GojuonKeyboardView.context,
                                 com.kazumaproject.core.R.drawable.selector_corner_bottom_right_material
                             )
@@ -4279,11 +4319,11 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
                     if (themeMode == "default") {
                         if (isDynamicColorsEnable) {
-                            key5.background = ContextCompat.getDrawable(
+                            key5.setModeKeyBackground(
                                 this@GojuonKeyboardView.context,
                                 com.kazumaproject.core.R.drawable.selector_corner_bottom_left_material
                             )
-                            key55.background = ContextCompat.getDrawable(
+                            key55.setModeKeyBackground(
                                 this@GojuonKeyboardView.context,
                                 com.kazumaproject.core.R.drawable.selector_corner_bottom_right_material
                             )
@@ -4350,11 +4390,11 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
                     if (themeMode == "default") {
                         if (isDynamicColorsEnable) {
-                            key5.background = ContextCompat.getDrawable(
+                            key5.setModeKeyBackground(
                                 this@GojuonKeyboardView.context,
                                 com.kazumaproject.core.R.drawable.selector_corner_bottom_left_material
                             )
-                            key55.background = ContextCompat.getDrawable(
+                            key55.setModeKeyBackground(
                                 this@GojuonKeyboardView.context,
                                 com.kazumaproject.core.R.drawable.selector_corner_bottom_right_material
                             )
@@ -4390,12 +4430,12 @@ class GojuonKeyboardView @JvmOverloads constructor(
 
                     if (themeMode == "default") {
                         if (isDynamicColorsEnable) {
-                            key5.background = ContextCompat.getDrawable(
+                            key5.setModeKeyBackground(
                                 this@GojuonKeyboardView.context,
                                 com.kazumaproject.core.R.drawable.selector_corner_bottom_left_material
                             )
 
-                            key55.background = ContextCompat.getDrawable(
+                            key55.setModeKeyBackground(
                                 this@GojuonKeyboardView.context,
                                 com.kazumaproject.core.R.drawable.selector_corner_bottom_right_material
                             )
@@ -4480,8 +4520,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
         }
 
         if (isZenkaku) {
-            key55.background =
-                ContextCompat.getDrawable(ctx, com.kazumaproject.core.R.drawable.zenkaku_pressed_bg)
+            key55.setModeKeyBackground(ctx, com.kazumaproject.core.R.drawable.zenkaku_pressed_bg)
         } else {
             if (themeMode == "default") {
                 val bgRes = if (isDynamicColorsEnable) {
@@ -4489,7 +4528,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
                 } else {
                     com.kazumaproject.core.R.drawable.selector_corner_bottom_right
                 }
-                key55.background = ContextCompat.getDrawable(ctx, bgRes)
+                key55.setModeKeyBackground(ctx, bgRes)
             } else {
                 updateKeyStyle(key55, isNormalKey = true)
             }
@@ -4532,8 +4571,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
         }
 
         if (isZenkaku) {
-            key55.background =
-                ContextCompat.getDrawable(ctx, com.kazumaproject.core.R.drawable.zenkaku_pressed_bg)
+            key55.setModeKeyBackground(ctx, com.kazumaproject.core.R.drawable.zenkaku_pressed_bg)
         } else {
             if (themeMode == "default") {
                 val bgRes = if (isDynamicColorsEnable) {
@@ -4541,7 +4579,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
                 } else {
                     com.kazumaproject.core.R.drawable.selector_corner_bottom_right
                 }
-                key55.background = ContextCompat.getDrawable(ctx, bgRes)
+                key55.setModeKeyBackground(ctx, bgRes)
             } else {
                 updateKeyStyle(key55, isNormalKey = true)
             }
@@ -4582,8 +4620,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
         }
 
         if (isZenkaku) {
-            key55.background =
-                ContextCompat.getDrawable(ctx, com.kazumaproject.core.R.drawable.zenkaku_pressed_bg)
+            key55.setModeKeyBackground(ctx, com.kazumaproject.core.R.drawable.zenkaku_pressed_bg)
         } else {
             if (themeMode == "default") {
                 val bgRes = if (isDynamicColorsEnable) {
@@ -4591,7 +4628,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
                 } else {
                     com.kazumaproject.core.R.drawable.selector_corner_bottom_right
                 }
-                key55.background = ContextCompat.getDrawable(ctx, bgRes)
+                key55.setModeKeyBackground(ctx, bgRes)
             } else {
                 updateKeyStyle(key55, isNormalKey = true)
             }
@@ -4632,7 +4669,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
             }
 
             if (isZenkaku) {
-                key55.background = ContextCompat.getDrawable(
+                key55.setModeKeyBackground(
                     ctx,
                     com.kazumaproject.core.R.drawable.zenkaku_pressed_bg
                 )
@@ -4643,7 +4680,7 @@ class GojuonKeyboardView @JvmOverloads constructor(
                     } else {
                         com.kazumaproject.core.R.drawable.selector_corner_bottom_right
                     }
-                    key55.background = ContextCompat.getDrawable(ctx, bgRes)
+                    key55.setModeKeyBackground(ctx, bgRes)
                 } else {
                     updateKeyStyle(key55, isNormalKey = true)
                 }

@@ -371,6 +371,17 @@ public class FlexboxLayoutManager extends RecyclerView.LayoutManager implements 
     }
 
     @Override
+    public RecyclerView.LayoutParams generateLayoutParams(ViewGroup.LayoutParams lp) {
+        if (lp instanceof LayoutParams) {
+            return new LayoutParams((LayoutParams) lp);
+        } else if (lp instanceof ViewGroup.MarginLayoutParams) {
+            return new LayoutParams((ViewGroup.MarginLayoutParams) lp);
+        } else {
+            return new LayoutParams(lp);
+        }
+    }
+
+    @Override
     public boolean checkLayoutParams(RecyclerView.LayoutParams lp) {
         return lp instanceof LayoutParams;
     }
@@ -453,6 +464,12 @@ public class FlexboxLayoutManager extends RecyclerView.LayoutManager implements 
         }
 
         mDirtyPosition = positionStart;
+
+        // RecyclerView may dispatch adapter updates after scrollToPosition(0) but before layout.
+        // Keep that explicit request instead of restoring the previously visible child.
+        if (mPendingScrollPosition == 0 && mPendingScrollPositionOffset == INVALID_OFFSET) {
+            return;
+        }
 
         View firstView = getChildClosestToStart();
         if (firstView == null) {
@@ -2495,11 +2512,11 @@ public class FlexboxLayoutManager extends RecyclerView.LayoutManager implements 
         }
 
         public LayoutParams(RecyclerView.LayoutParams source) {
-            super(source);
+            super((ViewGroup.MarginLayoutParams) source);
         }
 
         public LayoutParams(LayoutParams source) {
-            super(source);
+            super((ViewGroup.MarginLayoutParams) source);
 
             mFlexGrow = source.mFlexGrow;
             mFlexShrink = source.mFlexShrink;

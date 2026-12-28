@@ -5,6 +5,7 @@ import androidx.annotation.IdRes
 import androidx.annotation.XmlRes
 import androidx.fragment.app.Fragment
 import com.kazumaproject.markdownhelperkeyboard.R
+import com.kazumaproject.markdownhelperkeyboard.joint_ime.CandidateRerankerProvider
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.keyboard_theme.KeyboardThemeFragment
 import com.kazumaproject.markdownhelperkeyboard.text_macro.ui.TextMacroFragment
 import com.kazumaproject.markdownhelperkeyboard.variant.AppVariantConfig
@@ -19,12 +20,16 @@ data class SettingTabSpec(
 
 object SettingTabRegistry {
     const val TAB_COMMON = "common"
+    const val TAB_OPTIMIZATION = "optimization"
+    const val TAB_NAZUNA = "nazuna"
     const val TAB_THEME = "theme"
     const val TAB_CONVERSION_ENGINE = "conversion_engine"
     const val TAB_DICTIONARY = "dictionary"
     const val TAB_TEXT_MACRO = "text_macro"
     const val TAB_VOICE_INPUT = "voice_input"
     const val TAB_KANA = "kana"
+    const val TAB_FIT_TENKEY = "fit_tenkey"
+    const val TAB_FIT_QWERTY = "fit_qwerty"
     const val TAB_MORSE = "morse"
     const val TAB_GOJUON = "gojuon"
     const val TAB_QWERTY = "qwerty"
@@ -48,6 +53,13 @@ object SettingTabRegistry {
                 fragmentFactory = { LegacyCommonPreferenceFragment() },
             ),
             SettingTabSpec(
+                key = TAB_OPTIMIZATION,
+                title = { context -> context.getString(R.string.setting_category_optimization_title) },
+                xmlRes = R.xml.pref_optimization,
+                destinationId = R.id.optimizationPreferenceFragment,
+                fragmentFactory = { OptimizationPreferenceFragment() },
+            ),
+            SettingTabSpec(
                 key = TAB_THEME,
                 title = { context -> context.getString(R.string.keyboardthemefragment) },
                 xmlRes = R.xml.pref_theme,
@@ -55,6 +67,16 @@ object SettingTabRegistry {
                 fragmentFactory = { KeyboardThemeFragment() },
             ),
         )
+
+        if (CandidateRerankerProvider.isSupported) {
+            tabs += SettingTabSpec(
+                key = TAB_NAZUNA,
+                title = { context -> context.getString(R.string.setting_category_nazuna_title) },
+                xmlRes = R.xml.pref_nazuna,
+                destinationId = R.id.nazunaPreferenceFragment,
+                fragmentFactory = { NazunaPreferenceFragment() },
+            )
+        }
 
         if (AppVariantConfig.hasZenz) {
             tabs += SettingTabSpec(
@@ -111,6 +133,20 @@ object SettingTabRegistry {
                 xmlRes = R.xml.pref_kana,
                 destinationId = R.id.kanaPreferenceFragment,
                 fragmentFactory = { KanaPreferenceFragment() },
+            ),
+            SettingTabSpec(
+                key = TAB_FIT_TENKEY,
+                title = { it.getString(R.string.fit_tenkey_title) },
+                xmlRes = R.xml.pref_fit_tenkey,
+                destinationId = R.id.fitTenkeyPreferenceFragment,
+                fragmentFactory = { com.kazumaproject.markdownhelperkeyboard.adaptive.FitTenkeyPreferenceFragment() },
+            ),
+            SettingTabSpec(
+                key = TAB_FIT_QWERTY,
+                title = { it.getString(R.string.fit_qwerty_title) },
+                xmlRes = R.xml.pref_fit_qwerty,
+                destinationId = R.id.fitQwertyPreferenceFragment,
+                fragmentFactory = { com.kazumaproject.markdownhelperkeyboard.adaptive.FitQwertyPreferenceFragment() },
             ),
             SettingTabSpec(
                 key = TAB_MORSE,

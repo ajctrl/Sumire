@@ -28,7 +28,6 @@ import androidx.core.view.MenuProvider
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
-import androidx.hilt.navigation.fragment.hiltNavGraphViewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
@@ -111,7 +110,7 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
     @Inject
     lateinit var appPreference: AppPreference
 
-    private val viewModel: KeyboardEditorViewModel by hiltNavGraphViewModels(R.id.mobile_navigation)
+    private val viewModel by lazy { findNavController().keyboardEditorViewModel(requireActivity()) }
 
     private var _binding: FragmentKeyEditorBinding? = null
     private val binding get() = _binding!!
@@ -145,12 +144,18 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
 
     private lateinit var keyActionOptions: List<SpecialKeyActionOption>
     private lateinit var specialFlickActionOptions: List<SpecialKeyActionOption>
-    private lateinit var customKeyboardTargetAdapter: ArrayAdapter<String>
-    private lateinit var mixedFlickTargetAdapter: ArrayAdapter<String>
-    private lateinit var doubleTapTargetAdapter: ArrayAdapter<String>
-    private lateinit var longPressTargetAdapter: ArrayAdapter<String>
-    private lateinit var circularFlickAdapter: CircularFlickMappingAdapter
-    private lateinit var circularMapAdapter: ArrayAdapter<String>
+    private var _customKeyboardTargetAdapter: ArrayAdapter<String>? = null
+    private var _mixedFlickTargetAdapter: ArrayAdapter<String>? = null
+    private var _doubleTapTargetAdapter: ArrayAdapter<String>? = null
+    private var _longPressTargetAdapter: ArrayAdapter<String>? = null
+    private var _circularFlickAdapter: CircularFlickMappingAdapter? = null
+    private var _circularMapAdapter: ArrayAdapter<String>? = null
+    private val customKeyboardTargetAdapter get() = _customKeyboardTargetAdapter!!
+    private val mixedFlickTargetAdapter get() = _mixedFlickTargetAdapter!!
+    private val doubleTapTargetAdapter get() = _doubleTapTargetAdapter!!
+    private val longPressTargetAdapter get() = _longPressTargetAdapter!!
+    private val circularFlickAdapter get() = _circularFlickAdapter!!
+    private val circularMapAdapter get() = _circularMapAdapter!!
 
     // NEW: UI-friendly display actions (avoids depending on unknown internal display type)
     private lateinit var displayActions: List<DisplayActionUi>
@@ -242,11 +247,12 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
 
         val longPressActionOptions =
             listOf(SpecialKeyActionOption(getString(R.string.custom_key_long_press_disabled))) + keyActionOptions
-        binding.longPressActionSpinner.setAdapter(
-            SpecialKeyActionDropdownAdapter(requireContext(), longPressActionOptions)
-        )
+        val longPressActionAdapter = SpecialKeyActionDropdownAdapter(requireContext(), longPressActionOptions)
+        binding.longPressActionSpinner.setAdapter(longPressActionAdapter)
         binding.longPressActionSpinner.setOnItemClickListener { _, _, position, _ ->
-            val option = longPressActionOptions.getOrNull(position) ?: return@setOnItemClickListener
+            val option = longPressActionAdapter.optionAt(position)
+                ?.takeUnless { it.isHeader }
+                ?: return@setOnItemClickListener
             val selectedAction = option.action?.action
             updateLongPressAction(
                 if (selectedAction is KeyAction.MoveToCustomKeyboard) {
@@ -259,41 +265,43 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
         }
 
         // 特殊フリック用アクションスピナー（セル選択後に表示）
-        binding.specialFlickMappingsRecyclerView.setAdapter(
+        val specialFlickActionAdapter =
             SpecialKeyActionDropdownAdapter(requireContext(), specialFlickActionOptions)
-        )
+        binding.specialFlickMappingsRecyclerView.setAdapter(specialFlickActionAdapter)
 
-        customKeyboardTargetAdapter = ArrayAdapter(
+        _customKeyboardTargetAdapter = ArrayAdapter(
             requireContext(),
             android.R.layout.simple_spinner_dropdown_item,
             mutableListOf<String>()
         )
         binding.customKeyboardTargetSpinner.setAdapter(customKeyboardTargetAdapter)
-        mixedFlickTargetAdapter = ArrayAdapter(
+        _mixedFlickTargetAdapter = ArrayAdapter(
             requireContext(),
             android.R.layout.simple_spinner_dropdown_item,
             mutableListOf<String>()
         )
         binding.mixedFlickTargetSpinner.setAdapter(mixedFlickTargetAdapter)
-        doubleTapTargetAdapter = ArrayAdapter(
+        _doubleTapTargetAdapter = ArrayAdapter(
             requireContext(),
             android.R.layout.simple_spinner_dropdown_item,
             mutableListOf<String>()
         )
         binding.doubleTapTargetSpinner.setAdapter(doubleTapTargetAdapter)
-        longPressTargetAdapter = ArrayAdapter(
+        _longPressTargetAdapter = ArrayAdapter(
             requireContext(),
             android.R.layout.simple_spinner_dropdown_item,
             mutableListOf<String>()
         )
         binding.longPressTargetSpinner.setAdapter(longPressTargetAdapter)
         binding.longPressTargetSpinner.setOnItemClickListener { _, _, position, _ ->
-            customKeyboardTargets.getOrNull(position)?.let { target ->
-                updateLongPressAction(KeyAction.MoveToCustomKeyboard(target.stableId))
-            }
+            customKeyboardTargetOptions.getOrNull(position)
+                ?.takeIf { it.isValid }
+                ?.let { target ->
+                    updateLongPressAction(KeyAction.MoveToCustomKeyboard(target.stableId))
+                }
         }
 
-        circularFlickAdapter = CircularFlickMappingAdapter { updated ->
+        _circularFlickAdapter = CircularFlickMappingAdapter { updated ->
             val currentMap = currentCircularFlickMaps.getOrNull(currentCircularMapIndex)
                 ?: return@CircularFlickMappingAdapter
             val idx = currentMap.indexOfFirst { it.direction == updated.direction }
@@ -306,7 +314,7 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
             layoutManager = LinearLayoutManager(requireContext())
             adapter = circularFlickAdapter
         }
-        circularMapAdapter = ArrayAdapter(
+        _circularMapAdapter = ArrayAdapter(
             requireContext(),
             android.R.layout.simple_spinner_dropdown_item,
             mutableListOf<String>()
@@ -361,16 +369,21 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
         // 特殊フリック用アクション選択コールバック
         binding.specialFlickMappingsRecyclerView.setOnItemClickListener { _, _, idx, _ ->
             val mode = currentCellMode as? CellMode.SpecialFlick ?: return@setOnItemClickListener
-            val option = specialFlickActionOptions.getOrNull(idx) ?: return@setOnItemClickListener
+            val option = specialFlickActionAdapter.optionAt(idx)
+                ?.takeUnless { it.isHeader }
+                ?: return@setOnItemClickListener
             if (isEditingMixedFlick()) {
-                val currentAction = (mixedFlickDraft?.slots?.get(mode.direction) as? MixedFlickSlot.Action)?.action
+                val currentSlot = selectedMixedActionSlot()
                 val action = resolveSpecialFlickSelectedAction(
                     selectedAction = option.action?.action,
-                    currentAction = currentAction,
+                    currentAction = currentSlot?.action,
                     selectedTargetStableId = null,
                     validTargetStableIds = validTargetStableIds()
                 )
-                setMixedFlickSlot(mode, MixedFlickSlot.Action(action))
+                setMixedFlickSlot(
+                    mode,
+                    currentSlot?.takeIf { it.action == action } ?: MixedFlickSlot.Action(action)
+                )
                 showMixedFlickSlot(mode)
                 return@setOnItemClickListener
             }
@@ -437,7 +450,8 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
             val mode = currentCellMode as? CellMode.SpecialFlick ?: return@setOnItemClickListener
             val target = customKeyboardTargetOptions.getOrNull(position)
                 ?.takeIf { it.isValid } ?: return@setOnItemClickListener
-            setMixedFlickSlot(mode, MixedFlickSlot.Action(KeyAction.MoveToCustomKeyboard(target.stableId)))
+            val slot = selectedMixedActionSlot() ?: return@setOnItemClickListener
+            setMixedFlickSlot(mode, slot.copy(action = KeyAction.MoveToCustomKeyboard(target.stableId)))
             showMixedFlickSlot(mode)
         }
 
@@ -537,8 +551,12 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
             updateDoneButtonState()
         }
         binding.keyActionSpinner.setOnItemClickListener { _, _, position, _ ->
+            val selectedOption =
+                (binding.keyActionSpinner.adapter as? SpecialKeyActionDropdownAdapter)
+                    ?.optionAt(position)
+                    ?: keyActionOptions.getOrNull(position)
             if (
-                keyActionOptions.getOrNull(position)?.action?.action == KeyAction.ShiftKey &&
+                selectedOption?.action?.action == KeyAction.ShiftKey &&
                 selectedDoubleTapDisplayAction() == null
             ) {
                 displayActionForAction(KeyAction.CapLockKey)?.let { capLock ->
@@ -690,7 +708,6 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
         binding.qwertyKeyEditor.isVisible = false
         binding.keyLabelLayout.isVisible = false
         binding.flickGridEditorView.isVisible = true
-        updateIconOverrideVisibility()
 
         binding.mixedKeyLabelEdittext.setText(draft.label)
         binding.flickGridEditorView.setSpecialFlickContent(emptyList(), specialFlickDisplayActions)
@@ -733,6 +750,12 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
                 ?: getString(R.string.deleted_custom_keyboard_target)
         }
         binding.mixedFlickTargetSpinner.setText(targetLabel.orEmpty(), false)
+        updateIconOverrideVisibility()
+    }
+
+    private fun selectedMixedActionSlot(): MixedFlickSlot.Action? {
+        val mode = currentCellMode as? CellMode.SpecialFlick ?: return null
+        return mixedFlickDraft?.slots?.get(mode.direction) as? MixedFlickSlot.Action
     }
 
     private fun setMixedFlickSlot(mode: CellMode.SpecialFlick, slot: MixedFlickSlot) {
@@ -742,9 +765,13 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
     }
 
     private fun updateMixedFlickCell(mode: CellMode.SpecialFlick, slot: MixedFlickSlot) {
-        val displayAction = (slot as? MixedFlickSlot.Action)?.action?.let(::displayActionForAction)
+        val actionSlot = slot as? MixedFlickSlot.Action
+        val displayAction = actionSlot?.action?.let(::displayActionForAction)
+        val overrideResId = KeyIconBuiltInDrawable.resolve(actionSlot?.iconResourceName)
         val label = (slot as? MixedFlickSlot.Text)?.output ?: displayAction?.displayName.orEmpty()
-        binding.flickGridEditorView.updateCellIcon(mode, displayAction?.iconResId, label)
+        binding.flickGridEditorView.updateCellIcon(
+            mode, overrideResId ?: displayAction?.iconResId, label
+        )
     }
 
     private fun handleSpecialCategoryUi() {
@@ -1221,13 +1248,17 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
     private suspend fun loadCustomKeyboardTargets() {
         customKeyboardTargets = keyboardRepository.getLayoutsNotFlowEnsuringStableIds()
         refreshCustomKeyboardTargetOptions()
-        longPressTargetAdapter.addAll(customKeyboardTargetOptions.map { it.label })
     }
 
     private fun refreshCustomKeyboardTargetOptions(deletedStableId: String? = null) {
         customKeyboardTargetOptions = buildTargetOptions(customKeyboardTargets, deletedStableId)
         val labels = customKeyboardTargetOptions.map { it.label }
-        for (adapter in listOf(customKeyboardTargetAdapter, doubleTapTargetAdapter, mixedFlickTargetAdapter)) {
+        for (adapter in listOf(
+            customKeyboardTargetAdapter,
+            doubleTapTargetAdapter,
+            mixedFlickTargetAdapter,
+            longPressTargetAdapter
+        )) {
             adapter.clear()
             adapter.addAll(labels)
             adapter.notifyDataSetChanged()
@@ -1247,8 +1278,12 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
         }
         val targetId = (action as? KeyAction.MoveToCustomKeyboard)?.stableId
         val targetLabel = targetId?.takeIf { it.isNotBlank() }?.let { id ->
-            customKeyboardTargetOptions.firstOrNull { it.stableId == id }?.label
-                ?: getString(R.string.deleted_custom_keyboard_target)
+            var option = customKeyboardTargetOptions.firstOrNull { it.stableId == id }
+            if (option == null) {
+                refreshCustomKeyboardTargetOptions(deletedStableId = id)
+                option = customKeyboardTargetOptions.firstOrNull { it.stableId == id }
+            }
+            option?.label ?: getString(R.string.deleted_custom_keyboard_target)
         }
         binding.longPressTargetSpinner.setText(targetLabel.orEmpty(), false)
         updateLongPressControlsVisibility()
@@ -1854,8 +1889,14 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
 
     private fun updateIconOverrideVisibility() {
         val isSpecial = binding.keyTypeChipGroup.checkedChipId == R.id.chip_special
-        binding.keyIconOverrideGroup.isVisible = isSpecial
-        if (isSpecial) refreshIconPreview()
+        val isMixed = isEditingMixedFlick()
+        val isMixedAction = isMixed && selectedMixedActionSlot()?.action != null
+        binding.keyIconOverrideGroup.isVisible = isSpecial || isMixedAction
+        binding.keyIconOverrideTitle.setText(
+            if (isMixed) R.string.mixed_flick_action_icon else R.string.custom_key_icon_title
+        )
+        binding.buttonChooseImageIcon.isVisible = isSpecial
+        if (binding.keyIconOverrideGroup.isVisible) refreshIconPreview()
     }
 
     private fun updateSpecialKeyColorStyleVisibility(isSpecial: Boolean) {
@@ -1882,14 +1923,26 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
         }
 
     private fun replaceSelectedIcon(newIcon: KeyIconRef?) {
-        selectedIconRef = newIcon
+        if (isEditingMixedFlick()) {
+            val mode = currentCellMode as? CellMode.SpecialFlick ?: return
+            val slot = selectedMixedActionSlot()?.takeIf { it.action != null } ?: return
+            setMixedFlickSlot(mode, slot.copy(iconResourceName = newIcon?.value))
+        } else {
+            selectedIconRef = newIcon
+        }
         refreshIconPreview()
         updateDoneButtonState()
     }
 
     private fun refreshIconPreview() {
-        val icon = selectedIconRef
-        val fallback = currentSpecialKeyActionFallbackIconResId()
+        val isMixed = isEditingMixedFlick()
+        val mixedSlot = selectedMixedActionSlot().takeIf { isMixed }
+        val icon = if (isMixed) mixedSlot?.icon else selectedIconRef
+        val fallback = if (isMixed) {
+            mixedSlot?.action?.let(KeyActionMapper::iconResIdForAction)
+        } else {
+            currentSpecialKeyActionFallbackIconResId()
+        }
         val previewKey = KeyData(
             label = "",
             row = 0,
@@ -2499,6 +2552,26 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
     }
 
     override fun onDestroyView() {
+        _binding?.apply {
+            flickGridEditorView.onCellSelected = null
+            qwertyKeyEditor.onChanged = null
+            circularFlickMappingsRecyclerView.adapter = null
+            spinnerCircularMap.adapter = null
+            keyActionSpinner.setAdapter(null)
+            doubleTapActionSpinner.setAdapter(null)
+            longPressActionSpinner.setAdapter(null)
+            specialFlickMappingsRecyclerView.setAdapter(null)
+            customKeyboardTargetSpinner.setAdapter(null)
+            mixedFlickTargetSpinner.setAdapter(null)
+            doubleTapTargetSpinner.setAdapter(null)
+            longPressTargetSpinner.setAdapter(null)
+        }
+        _customKeyboardTargetAdapter = null
+        _mixedFlickTargetAdapter = null
+        _doubleTapTargetAdapter = null
+        _longPressTargetAdapter = null
+        _circularFlickAdapter = null
+        _circularMapAdapter = null
         super.onDestroyView()
         if (!didSaveKey) {
             pendingUserIconPaths.forEach { deleteUserIconFile(it) }

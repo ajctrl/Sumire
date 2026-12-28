@@ -1,5 +1,8 @@
 package com.kazumaproject.tenkey
 
+import com.kazumaproject.core.ui.extensions.enableUnbufferedDispatchForDown
+import com.kazumaproject.core.ui.extensions.enableUnbufferedPointerDispatch
+
 import com.kazumaproject.core.domain.extensions.touchScreenCoordinates
 import android.annotation.SuppressLint
 import com.kazumaproject.core.domain.extensions.screenWidth
@@ -31,6 +34,7 @@ import androidx.core.view.setPadding
 import androidx.core.widget.ImageViewCompat
 import com.google.android.material.textview.MaterialTextView
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyFaceDrawable
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.ui.geometry.KeyboardGeometry
 import com.kazumaproject.core.ui.geometry.KeyboardGeometryGroup
@@ -38,6 +42,7 @@ import com.kazumaproject.core.ui.geometry.KeyboardGeometryItem
 import com.kazumaproject.core.ui.geometry.KeyboardGeometryMath
 import com.kazumaproject.core.ui.geometry.KeyboardViewGeometry
 import com.kazumaproject.core.ui.skin.spaceConvertKeyStyle
+import com.kazumaproject.core.domain.extensions.disableAnimations
 import com.kazumaproject.core.domain.extensions.hide
 import com.kazumaproject.core.domain.extensions.layoutXPosition
 import com.kazumaproject.core.domain.extensions.layoutYPosition
@@ -46,6 +51,8 @@ import com.kazumaproject.core.domain.extensions.setDrawableAlpha
 import com.kazumaproject.core.domain.extensions.setDrawableSolidColor
 import com.kazumaproject.core.domain.key.Key
 import com.kazumaproject.core.domain.key.KeyInfo
+import com.kazumaproject.core.domain.spatial.SpatialKeyTouch
+import com.kazumaproject.core.domain.spatial.SpatialTouchEstimator
 import com.kazumaproject.core.domain.key.KeyMap
 import com.kazumaproject.core.domain.key.KeyRect
 import com.kazumaproject.core.domain.listener.FlickListener
@@ -57,7 +64,6 @@ import com.kazumaproject.core.domain.state.InputMode
 import com.kazumaproject.core.domain.state.InputMode.ModeEnglish.next
 import com.kazumaproject.core.domain.state.PressedKey
 import com.kazumaproject.core.domain.state.TwoStateNumberReturnTarget
-import com.kazumaproject.core.domain.state.toInputMode
 import com.kazumaproject.core.domain.state.toTwoStateNumberReturnTargetOrNull
 import com.kazumaproject.core.data.popup.PopupViewStyle
 import com.kazumaproject.core.domain.flick.FlickDirection as CoreFlickDirection
@@ -73,6 +79,7 @@ import com.kazumaproject.core.ui.font.KeyboardFontGlyphDrawable
 import com.kazumaproject.core.ui.font.KeyboardFontSnapshot
 import com.kazumaproject.core.ui.skin.AboveKeyFlickPopup
 import com.kazumaproject.core.ui.input_mode_witch.InputModeSwitch
+import com.kazumaproject.core.ui.input_mode_witch.TenKeySpecialKeyLabelScales
 import com.kazumaproject.core.ui.key_window.KeyWindowLayout
 import com.kazumaproject.tenkey.databinding.KeyboardLayoutBinding
 import com.kazumaproject.tenkey.databinding.PopupLayoutActiveBinding
@@ -175,6 +182,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        spatialKeyRectsDirty = true
         val base = if (!geometry.isDefault && geometryBaseHeight > 0 && height > geometryBaseHeight) geometryBaseHeight else height
         super.onLayout(changed, left, top, right, top + base)
         if (geometry.isDefault) return
@@ -242,6 +250,13 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
 
     // External listeners
     private var flickListener: FlickListener? = null
+    private var spatialTouchListener: ((SpatialKeyTouch) -> Unit)? = null
+    @Volatile
+    var spatialTouchCollectionEnabled: Boolean = true
+    private var spatialKeyRectsDirty: Boolean = true
+    private val spatialKeyRectsCache = FloatArray(11 * 4)
+    private var lastGestureDeltaX: Float = 0f
+    private var lastGestureDeltaY: Float = 0f
     private var longPressListener: LongPressListener? = null
     private var keyTouchCancelListener: KeyTouchCancelListener? = null
     private var inputModeChangedListener: ((InputMode) -> Unit)? = null
@@ -257,6 +272,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     private var keySizeDelta = 0
     private var modeLetterSizes: Map<InputMode, Float> = emptyMap()
     private var modeGuideSizes: Map<InputMode, Float> = emptyMap()
+    private var modeSmallKeySizes: Map<InputMode, Float> = emptyMap()
 
     private var isLanguageIconEnabled = true
     private var useThreeStateKeyboard = true
@@ -267,6 +283,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     /** ← REPLACED AtomicReference with StateFlow **/
     private val _currentInputMode = MutableStateFlow<InputMode>(InputMode.ModeJapanese)
     val currentInputMode: StateFlow<InputMode> = _currentInputMode
+    private var lastAppliedInputMode: InputMode? = null
 
     // Popups: active (center) and directional
     private lateinit var popupWindowActive: PopupWindow
@@ -296,11 +313,13 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     private var isJapaneseFlickGuideEnabled: Boolean = false
     private var isEnglishFlickGuideEnabled: Boolean = false
     private var isNumberFlickGuideEnabled: Boolean = false
+    private var englishShiftState: TenKeyEnglishShiftState = TenKeyEnglishShiftState.DISABLED
     private var popupViewStyle = PopupViewStyle(100, 28f)
     private var showFlickPopup = true
     private var showLongPressPopup = true
     private var keyboardFontSnapshot = KeyboardFontSnapshot()
     private val aboveKeyFlickPopup = AboveKeyFlickPopup(font = { keyboardFontSnapshot })
+    private val flickPopupOverlayHost = TenKeyPopupOverlayHost()
 
     override fun setKeyboardFont(snapshot: KeyboardFontSnapshot) {
         KeyboardFontApplicator.track(this)
@@ -365,11 +384,6 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             context, com.kazumaproject.core.R.drawable.number_small, keyboardFontSnapshot
         )
 
-    private val cachedNumberSmallFlickGuideDrawable: Drawable?
-        get() = KeyboardFontGlyphDrawable.create(
-            context, com.kazumaproject.core.R.drawable.number_small_flick_guide, keyboardFontSnapshot
-        )
-
     private val cachedKanaDrawable: Drawable?
         get() = KeyboardFontGlyphDrawable.create(
             context, com.kazumaproject.core.R.drawable.kana_small, keyboardFontSnapshot
@@ -420,6 +434,27 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             context, com.kazumaproject.core.R.drawable.english_small, keyboardFontSnapshot
         )
 
+    private val cachedShiftDrawable: Drawable? by lazy {
+        ContextCompat.getDrawable(
+            context,
+            com.kazumaproject.core.R.drawable.shift_24px
+        )
+    }
+
+    private val cachedShiftFillDrawable: Drawable? by lazy {
+        ContextCompat.getDrawable(
+            context,
+            com.kazumaproject.core.R.drawable.shift_fill_24px
+        )
+    }
+
+    private val cachedCapsLockDrawable: Drawable? by lazy {
+        ContextCompat.getDrawable(
+            context,
+            com.kazumaproject.core.R.drawable.caps_lock
+        )
+    }
+
 
     // Map each Key enum to its corresponding View (Button/ImageButton/Switch)
     private var listKeys: Map<Key, Any>
@@ -447,6 +482,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     private val skinLongPress = com.kazumaproject.core.ui.skin.SkinLongPressPresentation()
     private var skinGuide: com.kazumaproject.core.ui.skin.SkinGuidePopup? = null
     private var keyboardSkinId = KeyboardSkinId.DEFAULT
+    private val popupSkinId get() = keyboardSkinId.popupSkinId
 
     init {
         // Inflate the keyboard layout with ViewBinding (root is <merge>, so attachToParent = true)
@@ -499,14 +535,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         scope.launch {
             currentInputMode.collect { inputMode ->
                 Log.d("TenKey", "currentInputMode: $inputMode")
+                if (lastAppliedInputMode == inputMode) return@collect
                 // Whenever inputMode changes, update all keys and switch UI
-                handleCurrentInputModeSwitch(inputMode)
-                binding.keySwitchKeyMode.setInputMode(
-                    inputMode = inputMode,
-                    isGojuon = false,
-                    useThreeStateKeyboard = useThreeStateKeyboard,
-                    twoStateNumberReturnTarget = twoStateNumberReturnTarget
-                )
+                applyInputModePresentation(inputMode)
             }
         }
     }
@@ -741,9 +772,22 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             bubbleViewCenter.skinId = keyboardSkinId
             popTextCenter = centerBinding.popupText
         }
+        configureGuideWindows()
         applyPopupTextSize()
         applyPopupColors()
         applyPopupKeyboardFont()
+    }
+
+    private fun configureGuideWindows() {
+        // A guide can still cover the next key while Android removes its window.
+        // All touches belong to the keyboard, including the next finger down.
+        for (popup in arrayOf(
+            popupWindowActive, popupWindowLeft, popupWindowTop,
+            popupWindowRight, popupWindowBottom, popupWindowCenter,
+        )) {
+            popup.isTouchable = false
+            popup.disableAnimations()
+        }
     }
 
     private fun setCustomPopupViewTheme(inflater: LayoutInflater) {
@@ -823,6 +867,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         popTextCenter = centerBinding.popupText
         bubbleViewCenter.setBubbleColor(customSpecialKeyColor)
         popTextCenter.setTextColor(customSpecialKeyTextColor)
+        configureGuideWindows()
         applyPopupTextSize()
         applyPopupColors()
         applyPopupKeyboardFont()
@@ -844,13 +889,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     }
 
     fun applyPopupViewStyle(style: PopupViewStyle) {
-        popupViewStyle = PopupViewStyle(
-            sizeScalePercent = style.sizeScalePercent.coerceIn(50, 200),
-            textSizeSp = style.textSizeSp.coerceIn(8f, 48f),
-            backgroundColor = style.backgroundColor,
-            textColor = style.textColor,
-            skinId = style.skinId
-        )
+        popupViewStyle = style.clamped()
         applyPopupTextSize()
         applyPopupColors()
     }
@@ -898,17 +937,90 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                 textView.setTextColor(textColor)
             }
         }
+        popupViewStyle.selectionColor?.let { bubbleViewActive.setBubbleColor(it) }
+        popupViewStyle.selectionTextColor?.let { popTextActive.setTextColor(it) }
     }
 
     fun setLanguageEnableKeyState(state: Boolean) {
         this.isLanguageIconEnabled = state
     }
 
+    fun getEnglishShiftState(): TenKeyEnglishShiftState = englishShiftState
+
+    /**
+     * Updates TenKey English pre-input Shift / CapsLock presentation and character output case.
+     */
+    fun setEnglishShiftState(state: TenKeyEnglishShiftState) {
+        val stateChanged = englishShiftState != state
+        englishShiftState = state
+        if (currentInputMode.value == InputMode.ModeEnglish &&
+            !isCursorMode &&
+            binding.key11.visibility == View.VISIBLE
+        ) {
+            if (stateChanged) {
+                refreshCharacterButtonLabelsForCurrentMode()
+            }
+            applyEnglishSmallLetterKeyPresentation()
+        }
+    }
+
+    private fun englishShiftSmallLetterDrawable(): Drawable? = when (englishShiftState) {
+        TenKeyEnglishShiftState.DISABLED -> null
+        TenKeyEnglishShiftState.OFF -> cachedShiftDrawable
+        TenKeyEnglishShiftState.ONE_SHOT -> cachedShiftFillDrawable
+        TenKeyEnglishShiftState.LOCKED -> cachedCapsLockDrawable
+    }
+
+    private fun applyEnglishShiftSmallLetterKeyIfActive(): Boolean {
+        if (currentInputMode.value != InputMode.ModeEnglish || !englishShiftState.isShiftModeEnabled) {
+            return false
+        }
+        binding.keySmallLetter.setImageDrawable(englishShiftSmallLetterDrawable())
+        return true
+    }
+
+    private fun applyEnglishSmallLetterKeyPresentation() {
+        if (englishShiftState.isShiftModeEnabled) {
+            binding.keySmallLetter.setImageDrawable(englishShiftSmallLetterDrawable())
+            return
+        }
+        if (isLanguageIconEnabled) {
+            binding.keySmallLetter.setImageDrawable(cachedLanguageDrawable)
+        } else {
+            KeyboardFontGlyphDrawable.setImageDrawable(
+                binding.keySmallLetter,
+                cachedEnglishDrawable,
+                keyboardFontSnapshot
+            )
+            applySmallLetterKeySize()
+        }
+    }
+
     /** Applies independent center/guide overrides, retaining legacy sizes for missing modes. */
     fun setModeLetterSizes(letterSizes: Map<InputMode, Float>, guideSizes: Map<InputMode, Float>) {
         modeLetterSizes = letterSizes.toMap()
         modeGuideSizes = guideSizes.toMap()
-        handleCurrentInputModeSwitch(currentInputMode.value)
+        refreshCharacterButtonLabelsForCurrentMode()
+        applySmallLetterKeySize()
+    }
+
+    private fun refreshCharacterButtonLabelsForCurrentMode() {
+        if (isCursorMode || binding.key11.visibility != View.VISIBLE) return
+        val mode = currentInputMode.value
+        characterButtons().forEach { button ->
+            when (mode) {
+                InputMode.ModeJapanese -> setJapaneseTextFor(button)
+                InputMode.ModeEnglish -> setEnglishTextFor(button)
+                InputMode.ModeNumber -> setNumberTextFor(button)
+            }
+            button.setCompoundDrawables(null, null, null, null)
+        }
+    }
+
+    /** Applies independent sp text sizes for the small/modifier key (`゛゜小大`, `a/A`, `()[]`). */
+    fun setModeSmallKeySizes(smallKeySizes: Map<InputMode, Float>) {
+        modeSmallKeySizes = smallKeySizes.toMap()
+        applySmallLetterKeySize()
     }
 
     /** Sets the shared size for the main keys (key1 to key12), in sp. */
@@ -1158,8 +1270,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         borderWidth: Int,
         skinId: KeyboardSkinId = KeyboardSkinId.DEFAULT
     ) {
-        // Dismiss held labels before restoring colors, so their cleanup cannot restore skin colors.
-        if (this.keyboardSkinId != skinId && ::popupWindowActive.isInitialized) { hideAllPopWindow() }
+        // Always dismiss active popups before recreating popup instances or restoring colors.
+        flickPopupOverlayHost.dismissAll()
+        if (::popupWindowActive.isInitialized) { hideAllPopWindow() }
         if (pointerPopups.isNotEmpty()) cancelActiveTouch(KeyTouchCancelReason.PointerInterrupted)
         skinColorRestorer.beforeSkinChange(this.keyboardSkinId, skinId)
         this.keyboardSkinId = skinId
@@ -1179,7 +1292,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
 
         this.customBorderEnable = customBorderEnable
         this.customBorderColor = customBorderColor
-        this.liquidGlassKeyAlphaEnable = liquidGlassKeyAlphaEnable
+        this.liquidGlassKeyAlphaEnable = if (liquidGlassEnable) liquidGlassKeyAlphaEnable.coerceIn(0, 255) else 255
 
         val inflater = LayoutInflater.from(context)
 
@@ -1327,6 +1440,11 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                     role = spaceConvertStyle.role)
                 ImageViewCompat.setImageTintList(keySpace,
                     ColorStateList.valueOf(spaceConvertStyle.textColor))
+                if (skin.hasActionKey) {
+                    keyEnter.background = skin.keyDrawable(resources,
+                        role = com.kazumaproject.core.ui.skin.SkinKeyRole.ACTION)
+                    ImageViewCompat.setImageTintList(keyEnter, ColorStateList.valueOf(skin.palette.actionText))
+                }
             }
         }
     }
@@ -1420,7 +1538,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         // 通常時
         stateListDrawable.addState(
             intArrayOf(),
-            idleLayer
+            KeyFaceDrawable(idleLayer)
         )
 
         return stateListDrawable
@@ -1525,12 +1643,17 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             cancelActiveTouch(KeyTouchCancelReason.PointerInterrupted)
         }
         Log.d("setCurrentMode", "$inputMode")
+        lastAppliedInputMode = null
         _currentInputMode.update { inputMode }
     }
 
     /** Allow setting an external FlickListener **/
     fun setOnFlickListener(flickListener: FlickListener) {
         this.flickListener = flickListener
+    }
+
+    fun setOnSpatialTouchListener(listener: ((SpatialKeyTouch) -> Unit)?) {
+        this.spatialTouchListener = listener
     }
 
     fun setOnFlickTextPreviewListener(listener: FlickTextPreviewListener?) {
@@ -1564,9 +1687,32 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     }
 
     fun setSpecialKeyLabelScalePercent(percent: Int) {
-        val scale = percent.coerceIn(60, 150) / 100f
-        binding.keySwitchKeyMode.labelScale = scale
-        binding.sideKeySymbolModeContainer.setLabelScale(scale)
+        setSpecialKeyLabelScales(TenKeySpecialKeyLabelScales.uniform(percent))
+    }
+
+    fun setSpecialKeyLabelScales(scales: TenKeySpecialKeyLabelScales) {
+        val min = TenKeySpecialKeyLabelScales.MIN_PERCENT
+        val max = TenKeySpecialKeyLabelScales.MAX_PERCENT
+        binding.keySwitchKeyMode.setTenKeyLabelScales(
+            threeStateScale = scales.threeStateModePercent.coerceIn(min, max) / 100f,
+            twoStateScale = scales.twoStateModePercent.coerceIn(min, max) / 100f,
+            twoStateKanaReturnScale = scales.twoStateKanaReturnPercent.coerceIn(min, max) / 100f,
+            twoStateEnglishReturnScale = scales.twoStateEnglishReturnPercent.coerceIn(min, max) / 100f,
+        )
+        binding.sideKeySymbolModeContainer.setLabelScales(
+            numberScale = scales.numberKeyPercent.coerceIn(min, max) / 100f,
+            symbolScale = scales.symbolKeyPercent.coerceIn(min, max) / 100f,
+        )
+    }
+
+    fun setTwoStateNumberReturnTarget(target: TwoStateNumberReturnTarget) {
+        twoStateNumberReturnTarget = target
+        binding.keySwitchKeyMode.setInputMode(
+            inputMode = currentInputMode.value,
+            isGojuon = false,
+            useThreeStateKeyboard = useThreeStateKeyboard,
+            twoStateNumberReturnTarget = target,
+        )
     }
 
     fun setUseThreeStateKeyboard(enabled: Boolean, numberSymbolKeyGapDp: Int = 4) {
@@ -1628,12 +1774,20 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        enableUnbufferedPointerDispatch()
         attachedToWindowListener?.invoke()
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (changedView == this && visibility != View.VISIBLE) {
+        if (visibility != View.VISIBLE || !isShown) {
+            cancelActiveTouch(KeyTouchCancelReason.ViewHidden)
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != View.VISIBLE) {
             cancelActiveTouch(KeyTouchCancelReason.ViewHidden)
         }
     }
@@ -1651,6 +1805,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     override fun onTouch(view: View?, event: MotionEvent?): Boolean {
         if (view == null || event == null || visibility != View.VISIBLE) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            enableUnbufferedDispatchForDown(event)
             independentMultiTouchForCurrentGesture = independentMultiTouchEnabled
         }
         if (independentMultiTouchForCurrentGesture && event.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -1671,7 +1826,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             }
             when (event.action and MotionEvent.ACTION_MASK) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (keyboardSkinId != KeyboardSkinId.DEFAULT) hideAllPopWindow()
+                    if (popupSkinId != KeyboardSkinId.DEFAULT) hideAllPopWindow()
                     skinGuide?.dismiss()
                     clearLongPressPresentation()
                     val key = pressedKeyByMotionEvent(event, 0)
@@ -1703,9 +1858,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    dismissAboveKeyFlickPopup()
-                    resetLongPressAction(animateLabels = true)
                     if (isCursorMode) {
+                        dismissAboveKeyFlickPopup()
+                        resetLongPressAction(animateLabels = true)
                         val viewToRelease: View? = when (pressedKey.key) {
                             Key.SideKeySpace -> binding.keySpace
                             else -> null
@@ -1723,15 +1878,15 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                         return false
                     }
 
+                    // Priority #1: resolve gesture and dispatch character to IME before UI cleanup.
                     if (pressedKey.pointer == event.getPointerId(event.actionIndex)) {
                         val gestureType = getGestureType(event)
-                        Log.d("TenKey: ACTION_UP in pointer", "called $pressedKey")
-
                         dispatchResolvedGesture(pressedKey.key, gestureType)
                     }
-                    Log.d("TenKey: ACTION_UP out", "called $pressedKey")
+                    dismissAboveKeyFlickPopup()
+                    resetLongPressAction(animateLabels = true)
                     resetAllKeys()
-                    popupWindowActive.hide()
+                    hideActiveFlickPopup()
                     val button = getButtonFromKey(pressedKey.key)
                     button?.let {
                         if (it is AppCompatButton) {
@@ -1824,7 +1979,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                         hideAllPopWindow()
                         if (!hasOtherLongPress()) Blur.removeBlurEffect(this)
                     }
-                    popupWindowActive.hide()
+                    hideActiveFlickPopup()
                     longPressJob?.cancel()
                     if (isCursorMode) {
                         return true
@@ -1894,7 +2049,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                                 }
                             }
                             pressedKey = pressedKey.copy(key = Key.NotSelected)
-                            popupWindowActive.hide()
+                            hideActiveFlickPopup()
                         }
                         return false
                     }
@@ -1998,6 +2153,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     private fun releasePointerPopups(pointerId: Int) {
         pointerPopups.remove(pointerId)?.let { popups ->
             popups.guide?.dismiss()
+            flickPopupOverlayHost.dismiss(popups.bubbleViewActive)
             popups.popupWindowActive.hide()
             popups.popupWindowLeft.hide()
             popups.popupWindowTop.hide()
@@ -2012,7 +2168,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
 
     private fun showLongPressPresentation(guide: View?) {
         if (!independentMultiTouchForCurrentGesture || !longPressPresentationShown) {
-            skinLongPress.show(this, keyboardSkinId, guide)
+            skinLongPress.show(this, popupSkinId, guide)
             longPressPresentationShown = true
         }
     }
@@ -2079,12 +2235,11 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         flickTextPreviewEmitter.cancel()
         aboveKeyFlickPopup.dismissAll()
         pointerPopups.keys.toList().forEach(::releasePointerPopups)
+        flickPopupOverlayHost.dismissAll()
         resetLongPressAction()
         resetAllKeys()
 
-        if (::popupWindowActive.isInitialized) {
-            popupWindowActive.hide()
-        }
+        hideActiveFlickPopup()
 
         if (::pressedKey.isInitialized && pressedKey.key != Key.NotSelected) {
             keyTouchCancelListener?.onKeyTouchCanceled(pressedKey.key, reason)
@@ -2266,22 +2421,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             )
         ) + sideKeySymbolModeKeyRects()
 
-        // If the touch falls inside any key's rectangle, return that enum
-        keyRects.forEach { rect ->
-            if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-                return rect.key
-            }
-        }
-
-        // Otherwise return the nearest key by Euclidean distance
-        val nearest = keyRects.minByOrNull { rect ->
-            val centerX = (rect.left + rect.right) / 2
-            val centerY = (rect.top + rect.bottom) / 2
-            val dx = x - centerX
-            val dy = y - centerY
-            dx * dx + dy * dy
-        }
-        return nearest?.key ?: Key.NotSelected
+        return TenKeyHitTest.resolveKey(x, y, keyRects)
     }
 
     private fun sideKeySymbolModeKeyRects(): List<KeyRect> {
@@ -2350,14 +2490,16 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                 keyInfo = keyInfo,
                 delta = keySizeDelta,
                 modeTheme = themeMode,
-                colorTextInt = customKeyTextColor
+                colorTextInt = customKeyTextColor,
+                uppercase = englishShiftState.isUppercase
             )
         } else {
             button.setTenKeyTextEnglish(
                 button.id,
                 delta = keySizeDelta,
                 modeTheme = themeMode,
-                colorTextInt = customKeyTextColor
+                colorTextInt = customKeyTextColor,
+                lowercase = englishShiftState.isLowercaseLabels
             )
         }
         applyModeLetterSize(button, InputMode.ModeEnglish)
@@ -2452,24 +2594,31 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     }
 
     /**
-     * 数字モードの括弧キーを、現在のガイド設定に合わせた既定表示へ戻す。
+     * 数字モードの括弧キーを常にコンパクトな `()[]` 表示へ戻し、現在の文字サイズ設定を適用する。
      *
      * IME 側で候補表示などを更新した後も、旧アイコンを直接設定せずこのメソッドを使う。
      */
     fun setNumberSmallKeyPresentation() {
         KeyboardFontGlyphDrawable.setImageDrawable(
             binding.keySmallLetter,
-            if (isNumberFlickGuideEnabled) {
-                cachedNumberSmallFlickGuideDrawable
-            } else {
-                cachedNumberSmallDrawable
-            },
+            cachedNumberSmallDrawable,
             keyboardFontSnapshot,
         )
-        (binding.keySmallLetter.drawable as? KeyboardFontGlyphDrawable)?.setBracketTextSizes(
-            binding.keySmallLetter, modeLetterSizes[InputMode.ModeNumber],
-            modeGuideSizes[InputMode.ModeNumber].takeIf { isNumberFlickGuideEnabled },
-        )
+        applySmallLetterKeySize()
+    }
+
+    private fun applySmallLetterKeySize() {
+        val glyphDrawable = binding.keySmallLetter.drawable as? KeyboardFontGlyphDrawable ?: return
+        val sizeSp = when (glyphDrawable.resourceId) {
+            com.kazumaproject.core.R.drawable.kana_small,
+            com.kazumaproject.core.R.drawable.kana_small_custom -> modeSmallKeySizes[InputMode.ModeJapanese]
+            com.kazumaproject.core.R.drawable.english_small -> modeSmallKeySizes[InputMode.ModeEnglish]
+            com.kazumaproject.core.R.drawable.number_small,
+            com.kazumaproject.core.R.drawable.open_bracket ->
+                modeSmallKeySizes[InputMode.ModeNumber] ?: modeLetterSizes[InputMode.ModeNumber]
+            else -> return
+        }
+        glyphDrawable.setSmallKeyTextSize(binding.keySmallLetter, sizeSp)
     }
 
     private fun keyForCharacterButton(button: AppCompatButton): Key? {
@@ -2506,6 +2655,8 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         val (distanceX, distanceY) = KeyboardGeometryMath.localDelta(
             finalX - pressedKey.initialX, finalY - pressedKey.initialY, anchor.rotation
         )
+        lastGestureDeltaX = distanceX
+        lastGestureDeltaY = distanceY
         return when (
             FlickGestureMath.cardinalDirection(
                 deltaX = distanceX,
@@ -2534,6 +2685,14 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         return resolveTextSelection(keyInfo, gestureType)
     }
 
+    private fun transformCharForCurrentMode(char: Char): Char {
+        return if (currentInputMode.value == InputMode.ModeEnglish) {
+            englishShiftState.transformAsciiLetter(char)
+        } else {
+            char
+        }
+    }
+
     private fun resolveTextSelection(
         keyInfo: KeyInfo,
         gestureType: GestureType,
@@ -2548,7 +2707,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                 GestureType.Null,
                 GestureType.Down -> null
             }
-        }
+        }?.let(::transformCharForCurrentMode)
         return FlickTextSelection(
             text = character?.toString(),
             isFlick = gestureType != GestureType.Tap
@@ -2579,10 +2738,32 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
 
                 is KeyInfo.KeyTapFlickInfo -> {
                     if (gestureType != GestureType.Null && gestureType != GestureType.Down) {
+                        val committed = selection.text?.firstOrNull()
+                        if (committed != null && spatialTouchCollectionEnabled && spatialTouchListener != null) {
+                            val adjacentCandidates = resolveAdjacentSpatialCandidates(key, gestureType, committed)
+                            val firstAdj = adjacentCandidates.firstOrNull()
+                            val extraAdj = if (adjacentCandidates.size > 1) adjacentCandidates.drop(1) else emptyList()
+                            spatialTouchListener?.invoke(
+                                SpatialTouchEstimator.estimateFlick12Key(
+                                    deltaX = lastGestureDeltaX,
+                                    deltaY = lastGestureDeltaY,
+                                    thresholdPx = flickThresholdPx,
+                                    tapChar = keyInfo.tap?.let(::transformCharForCurrentMode),
+                                    leftChar = keyInfo.flickLeft?.let(::transformCharForCurrentMode),
+                                    topChar = keyInfo.flickTop?.let(::transformCharForCurrentMode),
+                                    rightChar = keyInfo.flickRight?.let(::transformCharForCurrentMode),
+                                    bottomChar = keyInfo.flickBottom?.let(::transformCharForCurrentMode),
+                                    committedChar = committed,
+                                    adjacentKeyChar = firstAdj?.first,
+                                    adjacentBoundaryWeight = firstAdj?.second ?: 0f,
+                                    extraAdjacentCandidates = extraAdj,
+                                )
+                            )
+                        }
                         flickListener?.onFlick(
                             gestureType = gestureType,
                             key = key,
-                            char = selection.text?.firstOrNull()
+                            char = committed
                         )
                     }
                 }
@@ -2590,14 +2771,92 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         }
     }
 
+    /**
+     * Computes up to 2 physically adjacent 12-key character candidates when the initial touchdown
+     * landed near a key border (within 42% of key span from a neighbor key's bounds).
+     * Dead-center taps yield an empty list so clean input is never disturbed.
+     */
+    private fun resolveAdjacentSpatialCandidates(
+        pressed: Key,
+        gestureType: GestureType,
+        committedChar: Char,
+    ): List<Pair<Char, Float>> {
+        if (!::pressedKey.isInitialized || currentInputMode.value != InputMode.ModeJapanese) {
+            return emptyList()
+        }
+        val pressedView = getButtonFromKey(pressed) as? View ?: return emptyList()
+        val pWidth = pressedView.screenWidth().toFloat()
+        val pHeight = pressedView.screenHeight().toFloat()
+        val normSpan = minOf(pWidth, pHeight).coerceAtLeast(1f)
+        val downX = pressedKey.initialX
+        val downY = pressedKey.initialY
+
+        if (spatialKeyRectsDirty) {
+            for (idx in SPATIAL_JAPANESE_CHARACTER_KEYS.indices) {
+                val nView = getButtonFromKey(SPATIAL_JAPANESE_CHARACTER_KEYS[idx]) as? View
+                val baseOff = idx * 4
+                if (nView != null && nView.visibility == View.VISIBLE) {
+                    val nl = nView.layoutXPosition().toFloat()
+                    val nt = nView.layoutYPosition().toFloat()
+                    spatialKeyRectsCache[baseOff] = nl
+                    spatialKeyRectsCache[baseOff + 1] = nt
+                    spatialKeyRectsCache[baseOff + 2] = nl + nView.screenWidth().toFloat()
+                    spatialKeyRectsCache[baseOff + 3] = nt + nView.screenHeight().toFloat()
+                } else {
+                    spatialKeyRectsCache[baseOff] = Float.NaN
+                }
+            }
+            spatialKeyRectsDirty = false
+        }
+
+        val borderBandRatio = 0.48f
+        val candidates = ArrayList<Pair<Char, Float>>(3)
+        for (idx in SPATIAL_JAPANESE_CHARACTER_KEYS.indices) {
+            val neighborKey = SPATIAL_JAPANESE_CHARACTER_KEYS[idx]
+            if (neighborKey == pressed) continue
+            val baseOff = idx * 4
+            val nLeft = spatialKeyRectsCache[baseOff]
+            if (nLeft.isNaN()) continue
+            val nTop = spatialKeyRectsCache[baseOff + 1]
+            val nRight = spatialKeyRectsCache[baseOff + 2]
+            val nBottom = spatialKeyRectsCache[baseOff + 3]
+            val dxRect = maxOf(0f, maxOf(nLeft - downX, downX - nRight))
+            val dyRect = maxOf(0f, maxOf(nTop - downY, downY - nBottom))
+            val borderDist = kotlin.math.hypot(dxRect.toDouble(), dyRect.toDouble()).toFloat()
+            val relDist = borderDist / normSpan
+            if (relDist > borderBandRatio) continue
+
+            val neighborInfo = currentInputMode.value.next(
+                keyMap = keyMap,
+                key = neighborKey,
+                isGojuon = false,
+            )
+            val neighborChar = resolveTextSelection(neighborInfo, gestureType).text?.firstOrNull() ?: continue
+            if (neighborChar == committedChar) continue
+            val proximity = (1f - relDist / borderBandRatio).coerceIn(0f, 1f)
+            val weight = (0.18f + 0.67f * proximity).coerceIn(0.18f, 0.85f)
+            candidates.add(neighborChar to weight)
+        }
+        if (candidates.size <= 1) return candidates
+        return candidates.sortedByDescending { it.second }.take(2)
+    }
+
+    private val SPATIAL_JAPANESE_CHARACTER_KEYS = listOf(
+        Key.KeyA,
+        Key.KeyKA,
+        Key.KeySA,
+        Key.KeyTA,
+        Key.KeyNA,
+        Key.KeyHA,
+        Key.KeyMA,
+        Key.KeyYA,
+        Key.KeyRA,
+        Key.KeyWA,
+        Key.KeyKutouten,
+    )
+
     private fun resolveFlickThresholdPx(sensitivity: Int): Float {
-        return FlickGestureMath.thresholdPxForSensitivity(
-            sensitivity = sensitivity,
-            scaledTouchSlopPx = ViewConfiguration.get(context).scaledTouchSlop,
-            sensitiveMultiplier = 1.5f,
-            normalMultiplier = 3.5f,
-            stableMultiplier = 4.25f
-        )
+        return FlickGestureMath.tenKeyThresholdPx(sensitivity, ViewConfiguration.get(context).scaledTouchSlop)
     }
 
     /** Visually indicate which key is pressed **/
@@ -2644,6 +2903,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     /** Called when a long‐press is detected; show all related popups **/
     private fun onLongPressed() {
         dismissAboveKeyFlickPopup()
+        if (::bubbleViewActive.isInitialized) {
+            flickPopupOverlayHost.dismiss(bubbleViewActive)
+        }
         if (!showLongPressPopup) return
         val button = getButtonFromKey(pressedKey.key)
         button?.let {
@@ -2658,11 +2920,12 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                     }
 
                     InputMode.ModeEnglish -> {
-                        popTextTop.setTextFlickTopEnglish(it.id)
-                        popTextLeft.setTextFlickLeftEnglish(it.id)
+                        val uppercase = englishShiftState.isUppercase
+                        popTextTop.setTextFlickTopEnglish(it.id, uppercase)
+                        popTextLeft.setTextFlickLeftEnglish(it.id, uppercase)
                         popTextBottom.setTextFlickBottomEnglish(it.id)
-                        popTextRight.setTextFlickRightEnglish(it.id)
-                        popTextActive.setTextTapEnglish(it.id)
+                        popTextRight.setTextFlickRightEnglish(it.id, uppercase)
+                        popTextActive.setTextTapEnglish(it.id, uppercase)
                     }
 
                     InputMode.ModeNumber -> {
@@ -2684,7 +2947,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                     popupWindowRight.setPopUpWindowRight(context, bubbleViewRight, it, popupViewStyle.sizeScalePercent)
                 }
                 popupWindowActive.setPopUpWindowCenter(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
-                if (keyboardSkinId == KeyboardSkinId.DEFAULT) Blur.applyBlurEffect(this, 8f)
+                if (popupSkinId == KeyboardSkinId.DEFAULT) Blur.applyBlurEffect(this, 8f)
             }
 
             if (it is AppCompatImageButton) {
@@ -2693,7 +2956,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                     popTextLeft.setTextFlickLeftNumber(it.id)
                     popTextBottom.setTextFlickBottomNumber(it.id)
                     popTextRight.setTextFlickRightNumber(it.id)
-                    if (keyboardSkinId != KeyboardSkinId.DEFAULT) popTextActive.setTextTapNumber(it.id)
+                    if (popupSkinId != KeyboardSkinId.DEFAULT) popTextActive.setTextTapNumber(it.id)
                     if (showSkinGuide(it)) return@let
                     showLongPressPresentation(bubbleViewActive)
                     popupWindowTop.setPopUpWindowTop(context, bubbleViewTop, it, popupViewStyle.sizeScalePercent)
@@ -2701,26 +2964,32 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                     popupWindowBottom.setPopUpWindowBottom(context, bubbleViewBottom, it, popupViewStyle.sizeScalePercent)
                     popupWindowRight.setPopUpWindowRight(context, bubbleViewRight, it, popupViewStyle.sizeScalePercent)
                     popupWindowActive.setPopUpWindowCenter(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
-                    if (keyboardSkinId == KeyboardSkinId.DEFAULT) Blur.applyBlurEffect(this, 8f)
+                    if (popupSkinId == KeyboardSkinId.DEFAULT) Blur.applyBlurEffect(this, 8f)
                 }
             }
         }
     }
 
     private fun showSkinGuide(anchor: View): Boolean {
-        val skin = com.kazumaproject.core.ui.skin.KeyboardSkinRegistry.find(keyboardSkinId) ?: return false
+        val skin = com.kazumaproject.core.ui.skin.KeyboardSkinRegistry.find(popupSkinId) ?: return false
         hideAllPopWindow()
         val presenter = skinGuide ?: com.kazumaproject.core.ui.skin.SkinGuidePopup(context).also {
             skinGuide = it
             it.setKeyboardFont(keyboardFontSnapshot)
         }
-        val guide = presenter.show(anchor, skin, mapOf(
-            com.kazumaproject.core.ui.skin.PopupDirection.CENTER to popTextActive.text,
-            com.kazumaproject.core.ui.skin.PopupDirection.LEFT to popTextLeft.text,
-            com.kazumaproject.core.ui.skin.PopupDirection.TOP to popTextTop.text,
-            com.kazumaproject.core.ui.skin.PopupDirection.RIGHT to popTextRight.text,
-            com.kazumaproject.core.ui.skin.PopupDirection.BOTTOM to popTextBottom.text
-        ))
+        val guide = presenter.show(
+            anchor = anchor,
+            skin = skin,
+            labels = mapOf(
+                com.kazumaproject.core.ui.skin.PopupDirection.CENTER to popTextActive.text,
+                com.kazumaproject.core.ui.skin.PopupDirection.LEFT to popTextLeft.text,
+                com.kazumaproject.core.ui.skin.PopupDirection.TOP to popTextTop.text,
+                com.kazumaproject.core.ui.skin.PopupDirection.RIGHT to popTextRight.text,
+                com.kazumaproject.core.ui.skin.PopupDirection.BOTTOM to popTextBottom.text
+            ),
+            textSizeSp = popupViewStyle.textSizeSp.takeIf { skin.id == KeyboardSkinId.FEVER },
+            sizeScalePercent = popupViewStyle.sizeScalePercent,
+        )
         showLongPressPresentation(guide)
         return true
     }
@@ -2729,13 +2998,39 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     private fun hideAllPopWindow(restoreLabels: Boolean = true) {
         skinGuide?.dismiss()
         if (restoreLabels) clearLongPressPresentation()
-        popupWindowActive.hide()
+        hideActiveFlickPopup()
         popupWindowLeft.hide()
         popupWindowTop.hide()
         popupWindowRight.hide()
         popupWindowBottom.hide()
         popupWindowCenter.hide()
     }
+
+    private fun hideActiveFlickPopup() {
+        if (::bubbleViewActive.isInitialized) {
+            flickPopupOverlayHost.dismiss(bubbleViewActive)
+        }
+        if (::popupWindowActive.isInitialized) {
+            popupWindowActive.hide()
+        }
+    }
+
+    private fun tryShowActiveFlickPopupInOverlay(
+        anchor: View,
+        width: Int,
+        height: Int,
+        xOffset: Int,
+        yOffset: Int,
+    ): Boolean = flickPopupOverlayHost.tryShow(
+        anchor = anchor,
+        popupWindow = popupWindowActive,
+        bubble = bubbleViewActive,
+        width = width,
+        height = height,
+        xOffset = xOffset,
+        yOffset = yOffset,
+        allowOverlay = !isLongPressed && geometry.isDefault && popupSkinId == KeyboardSkinId.DEFAULT,
+    )
 
     private fun showAboveKeyFlickPopup(gestureType: GestureType) {
         if (!aboveKeyFlickPopup.isEnabled) return
@@ -2760,7 +3055,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             return
         }
         val showLongPressGuide = isLongPressed && showLongPressPopup
-        if (!showLongPressGuide) popupWindowActive.hide()
+        if (!showLongPressGuide) hideActiveFlickPopup()
         val button = getButtonFromKey(pressedKey.key)
         button?.let {
             if (it is AppCompatButton) {
@@ -2772,8 +3067,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                     }
 
                     InputMode.ModeEnglish -> {
-                        it.setTenKeyTextWhenTapEnglish(it.id)
-                        if (showLongPressGuide) popTextActive.setTextTapEnglish(it.id)
+                        val uppercase = englishShiftState.isUppercase
+                        it.setTenKeyTextWhenTapEnglish(it.id, uppercase)
+                        if (showLongPressGuide) popTextActive.setTextTapEnglish(it.id, uppercase)
                     }
 
                     InputMode.ModeNumber -> {
@@ -2789,6 +3085,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             if (it is AppCompatImageButton && currentInputMode.value == InputMode.ModeNumber && it == binding.keySmallLetter) {
                 it.isPressed = true
                 KeyboardFontGlyphDrawable.setImageDrawable(it, cachedOpenBracketDrawable, keyboardFontSnapshot)
+                applySmallLetterKeySize()
                 if (showLongPressGuide) popTextActive.setTextTapNumber(it.id)
                 if (showLongPressGuide) {
                     popupWindowActive.setPopUpWindowCenter(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
@@ -2821,7 +3118,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         button?.let {
             if (it is AppCompatButton) {
                 it.isPressed = true
-                if (!isLongPressed && keyboardSkinId == KeyboardSkinId.DEFAULT) it.text = ""
+                if (!isLongPressed && popupSkinId == KeyboardSkinId.DEFAULT) it.text = ""
                 when (gestureType) {
                     GestureType.FlickLeft -> {
                         when (currentInputMode.value) {
@@ -2831,8 +3128,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             }
 
                             InputMode.ModeEnglish -> {
-                                popTextActive.setTextFlickLeftEnglish(it.id)
-                                if (isLongPressed) popTextCenter.setTextTapEnglish(it.id)
+                                val uppercase = englishShiftState.isUppercase
+                                popTextActive.setTextFlickLeftEnglish(it.id, uppercase)
+                                if (isLongPressed) popTextCenter.setTextTapEnglish(it.id, uppercase)
                             }
 
                             InputMode.ModeNumber -> {
@@ -2844,7 +3142,12 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             popupWindowCenter.setPopUpWindowCenter(context, bubbleViewCenter, it, popupViewStyle.sizeScalePercent)
                             popupWindowActive.setPopUpWindowLeft(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
                         } else {
-                            popupWindowActive.setPopUpWindowFlickLeft(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
+                            popupWindowActive.setPopUpWindowFlickLeft(
+                                context,
+                                bubbleViewActive,
+                                it,
+                                popupViewStyle.sizeScalePercent
+                            ) { w, h, x, y -> tryShowActiveFlickPopupInOverlay(it, w, h, x, y) }
                         }
                     }
 
@@ -2856,8 +3159,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             }
 
                             InputMode.ModeEnglish -> {
-                                popTextActive.setTextFlickTopEnglish(it.id)
-                                if (isLongPressed) popTextCenter.setTextTapEnglish(it.id)
+                                val uppercase = englishShiftState.isUppercase
+                                popTextActive.setTextFlickTopEnglish(it.id, uppercase)
+                                if (isLongPressed) popTextCenter.setTextTapEnglish(it.id, uppercase)
                             }
 
                             InputMode.ModeNumber -> {
@@ -2869,7 +3173,12 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             popupWindowCenter.setPopUpWindowCenter(context, bubbleViewCenter, it, popupViewStyle.sizeScalePercent)
                             popupWindowActive.setPopUpWindowTop(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
                         } else {
-                            popupWindowActive.setPopUpWindowFlickTop(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
+                            popupWindowActive.setPopUpWindowFlickTop(
+                                context,
+                                bubbleViewActive,
+                                it,
+                                popupViewStyle.sizeScalePercent
+                            ) { w, h, x, y -> tryShowActiveFlickPopupInOverlay(it, w, h, x, y) }
                         }
                     }
 
@@ -2881,8 +3190,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             }
 
                             InputMode.ModeEnglish -> {
-                                popTextActive.setTextFlickRightEnglish(it.id)
-                                if (isLongPressed) popTextCenter.setTextTapEnglish(it.id)
+                                val uppercase = englishShiftState.isUppercase
+                                popTextActive.setTextFlickRightEnglish(it.id, uppercase)
+                                if (isLongPressed) popTextCenter.setTextTapEnglish(it.id, uppercase)
                             }
 
                             InputMode.ModeNumber -> {
@@ -2901,7 +3211,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             if (popTextActive.text.isNotEmpty()) {
                                 popupWindowActive.setPopUpWindowFlickRight(
                                     context, bubbleViewActive, it, popupViewStyle.sizeScalePercent
-                                )
+                                ) { w, h, x, y -> tryShowActiveFlickPopupInOverlay(it, w, h, x, y) }
+                            } else {
+                                hideActiveFlickPopup()
                             }
                         }
                     }
@@ -2914,8 +3226,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             }
 
                             InputMode.ModeEnglish -> {
+                                val uppercase = englishShiftState.isUppercase
                                 popTextActive.setTextFlickBottomEnglish(it.id)
-                                if (isLongPressed) popTextCenter.setTextTapEnglish(it.id)
+                                if (isLongPressed) popTextCenter.setTextTapEnglish(it.id, uppercase)
                             }
 
                             InputMode.ModeNumber -> {
@@ -2936,7 +3249,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             if (popTextActive.text.isNotEmpty()) {
                                 popupWindowActive.setPopUpWindowFlickBottom(
                                     context, bubbleViewActive, it, popupViewStyle.sizeScalePercent
-                                )
+                                ) { w, h, x, y -> tryShowActiveFlickPopupInOverlay(it, w, h, x, y) }
+                            } else {
+                                hideActiveFlickPopup()
                             }
                         }
                     }
@@ -2955,7 +3270,12 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             popupWindowCenter.setPopUpWindowCenter(context, bubbleViewCenter, it, popupViewStyle.sizeScalePercent)
                             popupWindowActive.setPopUpWindowLeft(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
                         } else {
-                            popupWindowActive.setPopUpWindowFlickLeft(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
+                            popupWindowActive.setPopUpWindowFlickLeft(
+                                context,
+                                bubbleViewActive,
+                                it,
+                                popupViewStyle.sizeScalePercent
+                            ) { w, h, x, y -> tryShowActiveFlickPopupInOverlay(it, w, h, x, y) }
                         }
                     }
 
@@ -2966,7 +3286,12 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                             popupWindowCenter.setPopUpWindowCenter(context, bubbleViewCenter, it, popupViewStyle.sizeScalePercent)
                             popupWindowActive.setPopUpWindowTop(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
                         } else {
-                            popupWindowActive.setPopUpWindowFlickTop(context, bubbleViewActive, it, popupViewStyle.sizeScalePercent)
+                            popupWindowActive.setPopUpWindowFlickTop(
+                                context,
+                                bubbleViewActive,
+                                it,
+                                popupViewStyle.sizeScalePercent
+                            ) { w, h, x, y -> tryShowActiveFlickPopupInOverlay(it, w, h, x, y) }
                         }
                     }
 
@@ -2979,7 +3304,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                         } else {
                             popupWindowActive.setPopUpWindowFlickRight(
                                 context, bubbleViewActive, it, popupViewStyle.sizeScalePercent
-                            )
+                            ) { w, h, x, y -> tryShowActiveFlickPopupInOverlay(it, w, h, x, y) }
                         }
                     }
 
@@ -2992,7 +3317,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                         } else {
                             popupWindowActive.setPopUpWindowFlickBottom(
                                 context, bubbleViewActive, it, popupViewStyle.sizeScalePercent
-                            )
+                            ) { w, h, x, y -> tryShowActiveFlickPopupInOverlay(it, w, h, x, y) }
                         }
                     }
 
@@ -3029,7 +3354,9 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
     fun setBackgroundSmallLetterKey(
         drawable: Drawable? = cachedLanguageDrawable
     ) {
+        if (applyEnglishShiftSmallLetterKeyIfActive()) return
         KeyboardFontGlyphDrawable.setImageDrawable(binding.keySmallLetter, drawable, keyboardFontSnapshot)
+        applySmallLetterKeySize()
     }
 
     /** Set default drawable for the small/dakuten key **/
@@ -3037,6 +3364,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
         isLanguageEnable: Boolean,
         isEnglish: Boolean
     ) {
+        if (applyEnglishShiftSmallLetterKeyIfActive()) return
         if (isLanguageEnable) {
             KeyboardFontGlyphDrawable.setImageDrawable(binding.keySmallLetter, cachedLanguageDrawable, keyboardFontSnapshot)
         } else {
@@ -3046,6 +3374,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                 KeyboardFontGlyphDrawable.setImageDrawable(binding.keySmallLetter, cachedKanaDrawable, keyboardFontSnapshot)
             }
         }
+        applySmallLetterKeySize()
     }
 
     /** Set custom drawable on the Enter key **/
@@ -3075,26 +3404,15 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
 
     /** Cycle through input modes when the switch key is clicked **/
     private fun handleClickInputModeSwitch() {
-        // ← READ from StateFlow.value:
-        val newInputMode = if (useThreeStateKeyboard) {
-            when (currentInputMode.value) {
-                InputMode.ModeJapanese -> InputMode.ModeEnglish
-                InputMode.ModeEnglish -> InputMode.ModeNumber
-                InputMode.ModeNumber -> InputMode.ModeJapanese
-            }
-        } else {
-            when (currentInputMode.value) {
-                InputMode.ModeJapanese -> InputMode.ModeEnglish
-                InputMode.ModeEnglish -> InputMode.ModeJapanese
-                InputMode.ModeNumber -> twoStateNumberReturnTarget.toInputMode()
-            }
-        }
-        // ← WRITE to MutableStateFlow:
+        val newInputMode = currentInputMode.value.nextTenKeyMode(
+            useThreeStateKeyboard, twoStateNumberReturnTarget
+        )
+        // Apply base mode UI synchronously before notifying IME listeners so that
+        // subsequent IME-specific icon overrides (e.g., 変換 / ゛゜小 / a/A) are not
+        // overwritten on the next main-looper frame by the StateFlow collector.
+        applyInputModePresentation(newInputMode)
         _currentInputMode.update { newInputMode }
         inputModeChangedListener?.invoke(newInputMode)
-        // We don’t need to manually call setKeysInXXX or setInputMode(...) here,
-        // because our collector in init { … } already calls `handleCurrentInputModeSwitch(...)`
-        // and `binding.keySwitchKeyMode.setInputMode(...)`.
     }
 
     private fun switchToNumberMode() {
@@ -3104,8 +3422,24 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             qwertyNumberModeRequestedListener?.invoke()
             return
         }
+        if (currentInputMode.value == InputMode.ModeNumber) {
+            setNumberSmallKeyPresentation()
+            return
+        }
+        applyInputModePresentation(InputMode.ModeNumber)
         _currentInputMode.update { InputMode.ModeNumber }
         inputModeChangedListener?.invoke(InputMode.ModeNumber)
+    }
+
+    private fun applyInputModePresentation(inputMode: InputMode) {
+        lastAppliedInputMode = inputMode
+        handleCurrentInputModeSwitch(inputMode)
+        binding.keySwitchKeyMode.setInputMode(
+            inputMode = inputMode,
+            isGojuon = false,
+            useThreeStateKeyboard = useThreeStateKeyboard,
+            twoStateNumberReturnTarget = twoStateNumberReturnTarget
+        )
     }
 
     private fun rememberTwoStateNumberReturnTargetFromCurrentMode() {
@@ -3254,6 +3588,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
                 keySmallLetter.setImageDrawable(cachedLanguageDrawable)
             } else {
                 KeyboardFontGlyphDrawable.setImageDrawable(keySmallLetter, cachedKanaDrawable, keyboardFontSnapshot)
+                applySmallLetterKeySize()
             }
             resetFromSelectMode(binding)
             keyMoveCursorRight.setImageDrawable(
@@ -3280,11 +3615,7 @@ class TenKey(context: Context, attributeSet: AttributeSet) :
             keySoftLeft.setImageDrawable(
                 cachedArrowLeftDrawable
             )
-            if (isLanguageIconEnabled) {
-                keySmallLetter.setImageDrawable(cachedLanguageDrawable)
-            } else {
-                KeyboardFontGlyphDrawable.setImageDrawable(keySmallLetter, cachedEnglishDrawable, keyboardFontSnapshot)
-            }
+            applyEnglishSmallLetterKeyPresentation()
             keyDelete.setImageDrawable(cachedBackSpaceDrawable)
         }
     }

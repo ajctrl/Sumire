@@ -88,7 +88,11 @@ internal class KeyboardPreviewCarousel(
         playbackObserver = owner.lifecycleScope.launch { KeyboardTrialSession.active.collect { updatePlayback() } }
         selectionObserver = owner.lifecycleScope.launch { KeyboardPreviewSelection.current.collect { reload() } }
     }
+    private var activeDialog: BottomSheetDialog? = null
+
     override fun onDetachedFromWindow() {
+        activeDialog?.dismiss()
+        activeDialog = null
         playbackObserver?.cancel()
         selectionObserver?.cancel()
         job?.cancel()
@@ -180,18 +184,21 @@ internal class KeyboardPreviewCarousel(
     private class Page(val column: LinearLayout) : RecyclerView.ViewHolder(column)
     private fun description(type: KeyboardType): String = context.getString(when (type) {
         KeyboardType.TENKEY -> R.string.keyboard_preview_tenkey
+        KeyboardType.ADAPTIVE_TENKEY -> R.string.keyboard_preview_fit_tenkey
         KeyboardType.GOJUON -> R.string.keyboard_preview_gojuon
         KeyboardType.SUMIRE -> R.string.keyboard_preview_sumire
         KeyboardType.QWERTY -> R.string.keyboard_preview_qwerty
         KeyboardType.ROMAJI -> R.string.keyboard_preview_romaji
+        KeyboardType.ADAPTIVE_QWERTY -> R.string.keyboard_preview_fit_qwerty
         KeyboardType.CUSTOM -> R.string.keyboard_preview_custom
         KeyboardType.SPLIT -> R.string.keyboard_preview_split
         KeyboardType.MORSE -> R.string.keyboard_preview_morse
+        KeyboardType.VOICE -> R.string.keyboard_preview_voice_description
     })
     private fun description(target: KeyboardPreviewTarget, preview: KeyboardPreviewView): String {
         if (preview.visualType != target.type) return context.getString(R.string.keyboard_preview_showing_layout,
             context.getKeyboardDisplayName(preview.visualType))
-        if (target.type !in listOf(KeyboardType.QWERTY, KeyboardType.ROMAJI, KeyboardType.SPLIT, KeyboardType.MORSE)) {
+        if (target.type !in listOf(KeyboardType.QWERTY, KeyboardType.ROMAJI, KeyboardType.ADAPTIVE_QWERTY, KeyboardType.SPLIT, KeyboardType.MORSE, KeyboardType.VOICE)) {
             if (preview.previewInputMode == InputMode.ModeEnglish) return context.getString(R.string.keyboard_preview_english_mode)
             if (preview.previewInputMode == InputMode.ModeNumber) return context.getString(R.string.keyboard_preview_number_mode)
         }
@@ -206,9 +213,14 @@ internal class KeyboardPreviewCarousel(
         })
     }
     private fun showDetails(target: KeyboardPreviewTarget, name: String, source: KeyboardPreviewView) {
+        activeDialog?.dismiss()
         source.setPlaybackActive(false)
         val dialog = BottomSheetDialog(context)
-        dialog.setOnDismissListener { if (source.isAttachedToWindow) source.setPlaybackActive(true) }
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+            if (source.isAttachedToWindow) source.setPlaybackActive(true)
+        }
         val content = LinearLayout(context).apply {
             orientation = VERTICAL; setPadding(dp(24), dp(20), dp(24), dp(24))
             addView(MaterialTextView(context).apply { text = name; textSize = 22f })
@@ -241,9 +253,14 @@ internal class KeyboardPreviewCarousel(
         dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
     }
     private fun showExpanded(target: KeyboardPreviewTarget, name: String, source: KeyboardPreviewView) {
+        activeDialog?.dismiss()
         source.setPlaybackActive(false)
         val dialog = BottomSheetDialog(context)
-        dialog.setOnDismissListener { if (source.isAttachedToWindow) source.setPlaybackActive(true) }
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+            if (source.isAttachedToWindow) source.setPlaybackActive(true)
+        }
         val height = (resources.displayMetrics.heightPixels * .9f).toInt()
         val content = LinearLayout(context).apply {
             orientation = VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(16))

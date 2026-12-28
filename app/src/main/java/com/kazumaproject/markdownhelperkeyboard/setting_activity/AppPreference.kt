@@ -13,6 +13,7 @@ import com.kazumaproject.core.domain.flick.FlickThresholdShape
 import com.kazumaproject.core.domain.flick.TfbiDiagonalRecognitionMode
 import com.kazumaproject.core.data.popup.TfbiFlickStartPositionMode
 import com.kazumaproject.core.data.popup.TfbiPopupPresentationMode
+import com.kazumaproject.core.ui.input_mode_witch.TenKeySpecialKeyLabelScales
 import com.kazumaproject.custom_keyboard.data.CircularFlickDirection
 import com.kazumaproject.custom_keyboard.data.KeyboardInputMode
 import com.kazumaproject.custom_keyboard.data.TfbiFlickRotation
@@ -28,12 +29,18 @@ import com.kazumaproject.markdownhelperkeyboard.converter.utility.UnitTargetSett
 import com.kazumaproject.markdownhelperkeyboard.converter.utility.UtilityCandidateConfig
 import com.kazumaproject.markdownhelperkeyboard.ime_service.image_effect.CinematicWaveSettings
 import com.kazumaproject.markdownhelperkeyboard.ime_service.image_effect.KeyboardTouchEffectQuality
+import com.kazumaproject.markdownhelperkeyboard.learning.LearningEligibilityPolicy
+import com.kazumaproject.markdownhelperkeyboard.learning.LearningMode
+import com.kazumaproject.markdownhelperkeyboard.learning.LearningStrength
+import com.kazumaproject.markdownhelperkeyboard.learning.SpecialCandidateKind
 import com.kazumaproject.markdownhelperkeyboard.ime_service.image_effect.KeyboardTouchEffectType
+import com.kazumaproject.markdownhelperkeyboard.ime_service.image_effect.SkinFlowSettings
 import com.kazumaproject.markdownhelperkeyboard.ime_service.image_effect.SprayPaintSettings
 import com.kazumaproject.markdownhelperkeyboard.ime_service.state.CandidateTab
 import com.kazumaproject.markdownhelperkeyboard.ime_service.state.KeyboardType
 import com.kazumaproject.markdownhelperkeyboard.ime_service.voice_input.VoiceInputSettings
 import com.kazumaproject.markdownhelperkeyboard.ime_service.voice_input.VoiceInputSpaceReplacement
+import com.kazumaproject.markdownhelperkeyboard.ime_service.voice_input.VoiceInputUiStyle
 import com.kazumaproject.markdownhelperkeyboard.gemma.handwriting.GemmaHandwritingLanguage
 import com.kazumaproject.markdownhelperkeyboard.gemma.handwriting.GemmaHandwritingSettings
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.backup.CustomThemeBackup
@@ -54,6 +61,7 @@ internal object CustomThemeColorPreferenceKeys {
     const val CANDIDATE_EMPTY_POPUP_BG_COLOR = "custom_theme_candidate_empty_popup_bg_color"
     const val CANDIDATE_EMPTY_POPUP_TEXT_COLOR = "custom_theme_candidate_empty_popup_text_color"
     const val SHORTCUT_ICON_COLOR = "custom_theme_shortcut_icon_color"
+    const val QWERTY_SYMBOL_KEYMAP_TEXT_COLOR = "custom_theme_qwerty_symbol_keymap_text_color"
 }
 
 object AppPreference {
@@ -64,6 +72,12 @@ object AppPreference {
     const val VOICE_INPUT_ENGINE_KEY = "voice_input_engine"
     const val VOICE_INPUT_MODEL_KEY = "voice_input_model"
     const val VOICE_INPUT_BACKEND_KEY = "voice_input_backend"
+    const val VOICE_INPUT_UI_STYLE_KEY = "voice_input_ui_style"
+    const val VOICE_INPUT_CONTINUOUS_LISTENING_KEY = "voice_input_continuous_listening"
+    const val VOICE_INPUT_READING_CANDIDATES_ENABLED_KEY = "voice_input_reading_candidates_enabled"
+    const val VOICE_INPUT_KEYBOARD_AUTO_START_KEY = "voice_input_keyboard_auto_start"
+    const val VOICE_AUDIO_PERMISSION_REQUESTED_ONCE_KEY = "voice_audio_permission_requested_once"
+    const val VOICE_AUDIO_PERMISSION_PERMANENTLY_DENIED_KEY = "voice_audio_permission_permanently_denied"
 
     var voice_input_engine: String
         get() = preferences.getString(VOICE_INPUT_ENGINE_KEY, "system") ?: "system"
@@ -74,6 +88,35 @@ object AppPreference {
     var voice_input_backend: String
         get() = preferences.getString(VOICE_INPUT_BACKEND_KEY, "cpu") ?: "cpu"
         set(value) = preferences.edit { it.putString(VOICE_INPUT_BACKEND_KEY, value) }
+    var voice_input_ui_style: String
+        get() = preferences.getString(VOICE_INPUT_UI_STYLE_KEY, VoiceInputUiStyle.BAR.preferenceValue)
+            ?: VoiceInputUiStyle.BAR.preferenceValue
+        set(value) = preferences.edit { it.putString(VOICE_INPUT_UI_STYLE_KEY, value) }
+    var voice_input_continuous_listening: Boolean
+        get() = preferences.getBoolean(VOICE_INPUT_CONTINUOUS_LISTENING_KEY, true)
+        set(value) = preferences.edit {
+            it.putBoolean(VOICE_INPUT_CONTINUOUS_LISTENING_KEY, value)
+        }
+    var voice_input_reading_candidates_enabled: Boolean
+        get() = preferences.getBoolean(VOICE_INPUT_READING_CANDIDATES_ENABLED_KEY, true)
+        set(value) = preferences.edit {
+            it.putBoolean(VOICE_INPUT_READING_CANDIDATES_ENABLED_KEY, value)
+        }
+    var voice_input_keyboard_auto_start: Boolean
+        get() = preferences.getBoolean(VOICE_INPUT_KEYBOARD_AUTO_START_KEY, true)
+        set(value) = preferences.edit {
+            it.putBoolean(VOICE_INPUT_KEYBOARD_AUTO_START_KEY, value)
+        }
+    var voice_audio_permission_requested_once: Boolean
+        get() = preferences.getBoolean(VOICE_AUDIO_PERMISSION_REQUESTED_ONCE_KEY, false)
+        set(value) = preferences.edit {
+            it.putBoolean(VOICE_AUDIO_PERMISSION_REQUESTED_ONCE_KEY, value)
+        }
+    var voice_audio_permission_permanently_denied: Boolean
+        get() = preferences.getBoolean(VOICE_AUDIO_PERMISSION_PERMANENTLY_DENIED_KEY, false)
+        set(value) = preferences.edit {
+            it.putBoolean(VOICE_AUDIO_PERMISSION_PERMANENTLY_DENIED_KEY, value)
+        }
 
     var voice_input_space_replacement_enabled: Boolean
         get() = preferences.getBoolean(VOICE_INPUT_SPACE_REPLACEMENT_ENABLED_KEY, false)
@@ -101,6 +144,10 @@ object AppPreference {
             engine = voice_input_engine,
             modelPath = voice_input_model,
             backend = voice_input_backend,
+            uiStyle = VoiceInputUiStyle.fromPreference(voice_input_ui_style),
+            continuousListening = voice_input_continuous_listening,
+            readingCandidatesEnabled = voice_input_reading_candidates_enabled,
+            voiceKeyboardAutoStart = voice_input_keyboard_auto_start,
         )
 
     const val PRESERVE_DICTIONARY_WORD_WHITESPACE_KEY =
@@ -129,6 +176,7 @@ object AppPreference {
     const val SHORTCUT_TOOLBAR_ICON_SIZE_DEFAULT_DP = 28
     const val SHORTCUT_TOOLBAR_ICON_SIZE_MIN_DP = 18
     const val SHORTCUT_TOOLBAR_ICON_SIZE_MAX_DP = 56
+    const val DEFAULT_LEARN_PREDICTION_START = 2
     const val PREDICTION_LOOKAHEAD_CHARACTER_COUNT_MIN =
         PredictionConfig.MIN_LOOKAHEAD_CHARACTER_COUNT
     const val PREDICTION_LOOKAHEAD_CHARACTER_COUNT_MAX =
@@ -167,16 +215,33 @@ object AppPreference {
     const val TENKEY_KEYMAP_GUIDE_JAPANESE_KEY = "tenkey_keymap_guide"
     const val TENKEY_KEYMAP_GUIDE_ENGLISH_KEY = "tenkey_keymap_guide_english"
     const val TENKEY_KEYMAP_GUIDE_NUMBER_KEY = "tenkey_keymap_guide_number"
+    const val TENKEY_ENGLISH_SHIFT_MODE_KEY = "tenkey_english_shift_mode_preference"
     const val TENKEY_USE_THREE_STATE_KEY = "tenkey_use_three_state_keyboard_preference"
     const val TENKEY_NUMBER_SYMBOL_KEY_GAP_KEY = "tenkey_number_symbol_key_gap_preference"
     const val TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY = "tenkey_special_key_label_scale_percent"
+    const val TENKEY_MODE_KEY_THREE_STATE_SCALE_KEY = "tenkey_mode_key_three_state_scale_percent"
+    const val TENKEY_MODE_KEY_TWO_STATE_SCALE_KEY = "tenkey_mode_key_two_state_scale_percent"
+    const val TENKEY_MODE_KEY_KANA_RETURN_SCALE_KEY = "tenkey_mode_key_kana_return_scale_percent"
+    const val TENKEY_MODE_KEY_ENGLISH_RETURN_SCALE_KEY = "tenkey_mode_key_english_return_scale_percent"
+    const val TENKEY_NUMBER_SWITCH_KEY_SCALE_KEY = "tenkey_number_switch_key_scale_percent"
+    const val TENKEY_SYMBOL_SWITCH_KEY_SCALE_KEY = "tenkey_symbol_switch_key_scale_percent"
     const val SUMIRE_KEYMAP_GUIDE_JAPANESE_KEY = "sumire_keymap_guide_japanese"
     const val SUMIRE_KEYMAP_GUIDE_ENGLISH_KEY = "sumire_keymap_guide_english"
     const val SUMIRE_KEYMAP_GUIDE_NUMBER_KEY = "sumire_keymap_guide_number"
+    const val SUMIRE_ENGLISH_SHIFT_MODE_KEY = "sumire_english_shift_mode_preference"
     const val STABILIZE_CANDIDATE_STRIP_HEIGHT_KEY = "stabilize_candidate_strip_height_preference"
+    const val CANDIDATE_FULLSCREEN_BUTTON_VISIBILITY_KEY =
+        "candidate_fullscreen_button_visibility_preference"
     const val CUSTOM_DIRECT_INPUT_REPLACE_COMPOSING_KEY =
         "custom_direct_input_replace_composing_preference"
     const val CUSTOM_KEYMAP_GUIDE_KEY = "flick_keymap_guide"
+    const val FLICK_GUIDE_TEXT_SIZE_SP_KEY = "flick_guide_text_size_sp_preference"
+    const val FLICK_GUIDE_MAX_CHARACTERS_KEY = "flick_guide_max_characters_preference"
+    const val FLICK_KEY_WIDTH_SCALE_PERCENT_KEY = "flick_key_width_scale_percent_preference"
+    const val FLICK_KEY_HEIGHT_SCALE_PERCENT_KEY = "flick_key_height_scale_percent_preference"
+    const val FLICK_KEY_ICON_SCALE_PERCENT_KEY = "flick_key_icon_scale_percent_preference"
+    const val FLICK_KEY_TEXT_SIZE_SP_KEY = "flick_key_text_size_sp_preference"
+    const val FLICK_SPECIAL_KEY_TEXT_SIZE_SP_KEY = "flick_special_key_text_size_sp_preference"
     const val CUSTOM_KEYBOARD_INPUT_IN_EMPTY_AREAS_KEY =
         "custom_keyboard_input_in_empty_areas_preference"
     const val INDEPENDENT_MULTI_TOUCH_KEY = "independent_multi_touch_preference"
@@ -189,6 +254,9 @@ object AppPreference {
     const val KEY_SOUND_VOLUME_PERCENT_KEY = "key_sound_volume_percent_preference"
     const val ALLOW_FULLSCREEN_MODE_KEY = "allow_fullscreen_mode_preference"
     const val INLINE_SUGGESTION_ENABLED_KEY = "inline_suggestion_enabled_preference"
+    const val HIDE_CANDIDATE_PASSWORD_KEY = "hide_candidate_password_preference"
+    const val QWERTY_ENGLISH_JAPANESE_KEY_LABELS_KEY =
+        "qwerty_english_japanese_key_labels_preference"
     internal const val CANDIDATE_HEIGHT_DEFAULTS_MIGRATION_VERSION_KEY =
         "candidate_height_defaults_migration_version_preference"
     private const val MIN_CANDIDATE_VISIBLE_HEIGHT_DP = 30
@@ -244,6 +312,10 @@ object AppPreference {
     private val INLINE_SUGGESTION_ENABLED_PREFERENCE =
         Pair(INLINE_SUGGESTION_ENABLED_KEY, true)
     private val LEARN_DICTIONARY_PREFERENCE = Pair("learn_dictionary_preference", true)
+    private val LEARN_DICTIONARY_STRENGTH_PREFERENCE = Pair(
+        "learn_dictionary_strength_preference",
+        LearningStrength.DEFAULT_FRESH_INSTALL.preferenceValue,
+    )
     private val INCOGNITO_MODE_DETECTION_PREFERENCE =
         Pair("incognito_mode_detection_preference", true)
     private val SHOW_LEARNED_CANDIDATES_IN_INCOGNITO_PREFERENCE =
@@ -260,8 +332,16 @@ object AppPreference {
         Pair("show_dictionary_candidate_labels_preference", false)
     private val SUPPRESS_HENTAIGANA_CANDIDATES_PREFERENCE =
         Pair("suppress_hentaigana_candidates_preference", false)
+    const val ZERO_QUERY_SUGGESTION_KEY = "zero_query_suggestion_preference"
+    const val ZERO_QUERY_DISPLAY_AS_NORMAL_CANDIDATE_KEY =
+        "zero_query_display_as_normal_candidate_preference"
+    const val ZERO_QUERY_TOGGLE_VISIBILITY_KEY = "zero_query_toggle_visibility_preference"
+    const val ZERO_QUERY_INCLUDE_PARTICLES_AND_PUNCTUATION_KEY =
+        "zero_query_include_particles_and_punctuation_preference"
     private val ZERO_QUERY_SUGGESTION_PREFERENCE =
-        Pair("zero_query_suggestion_preference", false)
+        Pair(ZERO_QUERY_SUGGESTION_KEY, false)
+    private val ZERO_QUERY_DISPLAY_AS_NORMAL_CANDIDATE_PREFERENCE =
+        Pair(ZERO_QUERY_DISPLAY_AS_NORMAL_CANDIDATE_KEY, true)
     private val NG_WORD_ENABLE_PREFERENCE = Pair("ng_word_enable_preference", true)
     private val N_BEST_PREFERENCE = Pair("n_best_preference", 4)
     private val CONVERSION_BEAM_WIDTH_PREFERENCE = Pair("conversion_beam_width_preference", 20)
@@ -346,6 +426,8 @@ object AppPreference {
         Pair(TENKEY_KEYMAP_GUIDE_ENGLISH_KEY, false)
     private val TENKEY_KEYMAP_GUIDE_NUMBER_PREFERENCE =
         Pair(TENKEY_KEYMAP_GUIDE_NUMBER_KEY, false)
+    private val TENKEY_ENGLISH_SHIFT_MODE_PREFERENCE =
+        Pair(TENKEY_ENGLISH_SHIFT_MODE_KEY, false)
 
     private val FLICK_KEYMAP_GUIDE_PREFERENCE =
         Pair(CUSTOM_KEYMAP_GUIDE_KEY, false)
@@ -355,12 +437,14 @@ object AppPreference {
         Pair(SUMIRE_KEYMAP_GUIDE_ENGLISH_KEY, false)
     private val SUMIRE_KEYMAP_GUIDE_NUMBER_PREFERENCE =
         Pair(SUMIRE_KEYMAP_GUIDE_NUMBER_KEY, false)
+    private val SUMIRE_ENGLISH_SHIFT_MODE_PREFERENCE =
+        Pair(SUMIRE_ENGLISH_SHIFT_MODE_KEY, false)
     private const val SUMIRE_KEYMAP_GUIDE_MIGRATION_KEY =
         "sumire_keymap_guide_modes_migrated"
     private val FLICK_GUIDE_TEXT_SIZE_SP_PREFERENCE =
-        Pair("flick_guide_text_size_sp_preference", 9)
+        Pair(FLICK_GUIDE_TEXT_SIZE_SP_KEY, 9)
     private val FLICK_GUIDE_MAX_CHARACTERS_PREFERENCE =
-        Pair("flick_guide_max_characters_preference", 1)
+        Pair(FLICK_GUIDE_MAX_CHARACTERS_KEY, 1)
 
     private val CUSTOM_KEYBOARD_TWO_WORDS_OUTPUTS =
         Pair("custom_keyboard_two_words_preference", true)
@@ -391,14 +475,29 @@ object AppPreference {
     private val QWERTY_ENGLISH_DIRECT_INPUT_PREFERENCE =
         Pair("qwerty_english_direct_input_preference", false)
 
+    private val QWERTY_ENGLISH_JAPANESE_KEY_LABELS_PREFERENCE =
+        Pair(QWERTY_ENGLISH_JAPANESE_KEY_LABELS_KEY, false)
+
     private val QWERTY_GLIDE_INPUT_PREFERENCE =
-        Pair("qwerty_glide_input_preference", false)
+        Pair("qwerty_glide_input_preference", true)
+
+    private val QWERTY_ROMAJI_GLIDE_INPUT_PREFERENCE =
+        Pair("qwerty_romaji_glide_input_preference", false)
+
+    private val QWERTY_ROMAJI_GLIDE_DELETE_BY_WORD_PREFERENCE =
+        Pair("qwerty_romaji_glide_delete_by_word_preference", true)
+
+    private val QWERTY_GLIDE_TRAIL_FADE_MS_PREFERENCE =
+        Pair("qwerty_glide_trail_fade_ms_preference", 280)
+
+    private val QWERTY_GLIDE_TRAIL_WIDTH_TENTHS_DP_PREFERENCE =
+        Pair("qwerty_glide_trail_width_tenths_dp_preference", 75)
 
     private val QWERTY_GLIDE_COMMIT_PREVIOUS_CANDIDATE_ON_NEW_GLIDE_PREFERENCE =
-        Pair("qwerty_glide_commit_previous_candidate_on_new_glide_preference", false)
+        Pair("qwerty_glide_commit_previous_candidate_on_new_glide_preference", true)
 
     private val QWERTY_GLIDE_INSERT_SPACE_AFTER_COMMITTING_PREVIOUS_CANDIDATE_PREFERENCE =
-        Pair("qwerty_glide_insert_space_after_committing_previous_candidate_preference", false)
+        Pair("qwerty_glide_insert_space_after_committing_previous_candidate_preference", true)
 
     private val QWERTY_ENABLE_FLICK_UP_WINDOW = Pair("qwerty_enable_flick_up_preference", false)
 
@@ -438,7 +537,7 @@ object AppPreference {
     private val QWERTY_VARIATION_POPUP_TEXT_SIZE_SP =
         Pair("qwerty_variation_popup_text_size_sp_preference", 28.0f)
 
-    private val CANDIDATE_IN_PASSWORD = Pair("hide_candidate_password_preference", true)
+    private val CANDIDATE_IN_PASSWORD = Pair(HIDE_CANDIDATE_PASSWORD_KEY, true)
 
     private val CANDIDATE_IN_PASSWORD_COMPOSE = Pair("password_compose_preference", false)
 
@@ -480,8 +579,8 @@ object AppPreference {
 
     private val FLICK_INPUT_ONLY = Pair("flick_input_only_preference", false)
     private val FLICK_EDITOR_PREVIEW = Pair(FLICK_EDITOR_PREVIEW_KEY, false)
-    private val OMISSION_SEARCH = Pair("omission_search_preference", false)
-    private val UNDO_ENABLE = Pair("undo_enable_preference", false)
+    private val OMISSION_SEARCH = Pair("omission_search_preference", true)
+    private val UNDO_ENABLE = Pair("undo_enable_preference", true)
     private val SPACE_HANKAKU_ENABLE = Pair("space_key_preference", false)
     private val CUSTOM_DIRECT_MODE_SPACE_HANKAKU_ENABLE =
         Pair("custom_direct_mode_space_hankaku_preference", true)
@@ -514,7 +613,9 @@ object AppPreference {
     private val SUMIRE_LAST_INPUT_MODE_SAVED_AT_EPOCH_MILLIS_PREFERENCE =
         Pair("sumire_last_input_mode_saved_at_epoch_millis_preference", 0L)
 
-    private val DELETE_KEY_HIGH_LIGHT = Pair("henkan_delete_key_action_preference", true)
+    // Older settings screens persisted true even when the user never enabled the switch.
+    // Only an explicit choice in the new list should enable previous-candidate navigation.
+    private val HENKAN_DELETE_TAP_ACTION = Pair("henkan_delete_tap_action", "cancel")
     private val CUSTOM_KEYBOARD_SUGGESTION_PREFERENCE =
         Pair("custom_keyboard_suggestion_preference", true)
     private val CUSTOM_KEYBOARD_INPUT_IN_EMPTY_AREAS_PREFERENCE =
@@ -539,6 +640,8 @@ object AppPreference {
         Pair("setting_home_frequent_keys_preference", "")
     private val SETTING_USE_NEW_HOME_SCREEN =
         Pair("setting_use_new_home_screen_preference", true)
+    private val LAST_SEEN_RELEASE_NOTES_VERSION_CODE =
+        Pair("last_seen_release_notes_version_code_preference", 0)
 
     private val defaultCandidateTabJson = gson.toJson(
         listOf(
@@ -600,14 +703,16 @@ object AppPreference {
         Pair(CustomThemeColorPreferenceKeys.CANDIDATE_EMPTY_POPUP_TEXT_COLOR, Color.BLACK)
     private val CUSTOM_THEME_SHORTCUT_ICON_COLOR =
         Pair(CustomThemeColorPreferenceKeys.SHORTCUT_ICON_COLOR, Color.BLACK)
+    private val CUSTOM_THEME_QWERTY_SYMBOL_KEYMAP_TEXT_COLOR =
+        Pair(CustomThemeColorPreferenceKeys.QWERTY_SYMBOL_KEYMAP_TEXT_COLOR, Color.BLACK)
 
     // New variables for Custom Border
     private val CUSTOM_THEME_BORDER_ENABLE = Pair("theme_custom_border_enable", false)
     private val CUSTOM_THEME_BORDER_COLOR = Pair("theme_custom_border_color", Color.BLACK)
 
     private val DELETE_KEY_LEFT_FLICK_PREFERENCE = Pair("delete_key_flick_left_preference", true)
-    private val DELETE_KEY_UP_FLICK_PREFERENCE = Pair("delete_key_flick_up_preference", false)
-    private val DELETE_KEY_DOWN_FLICK_PREFERENCE = Pair("delete_key_flick_down_preference", false)
+    private val DELETE_KEY_UP_FLICK_PREFERENCE = Pair("delete_key_flick_up_preference", true)
+    private val DELETE_KEY_DOWN_FLICK_PREFERENCE = Pair("delete_key_flick_down_preference", true)
     private val DEFAULT_CURSOR_MOVE_AFTER_COMMIT_TARGET_PAIRS = listOf(
         "()",
         "[]",
@@ -639,14 +744,14 @@ object AppPreference {
     private val TENKEY_KEY_HEIGHT_SCALE_PERCENT =
         Pair("tenkey_key_height_scale_percent_preference", 100)
     private val FLICK_KEY_WIDTH_SCALE_PERCENT =
-        Pair("flick_key_width_scale_percent_preference", 160)
+        Pair(FLICK_KEY_WIDTH_SCALE_PERCENT_KEY, 160)
     private val FLICK_KEY_HEIGHT_SCALE_PERCENT =
-        Pair("flick_key_height_scale_percent_preference", 160)
-    private val FLICK_KEY_ICON_SCALE_PERCENT = Pair("flick_key_icon_scale_percent_preference", 80)
-    private val FLICK_KEY_TEXT_SIZE_SP = Pair("flick_key_text_size_sp_preference", 16.0f)
+        Pair(FLICK_KEY_HEIGHT_SCALE_PERCENT_KEY, 160)
+    private val FLICK_KEY_ICON_SCALE_PERCENT = Pair(FLICK_KEY_ICON_SCALE_PERCENT_KEY, 80)
+    private val FLICK_KEY_TEXT_SIZE_SP = Pair(FLICK_KEY_TEXT_SIZE_SP_KEY, 16.0f)
 
     private val FLICK_SPECIAL_KEY_TEXT_SIZE_SP =
-        Pair("flick_special_key_text_size_sp_preference", 12.0f)
+        Pair(FLICK_SPECIAL_KEY_TEXT_SIZE_SP_KEY, 12.0f)
 
     private val FLICK_DIRECTIONAL_POPUP_SIZE_SCALE_PERCENT =
         Pair("flick_directional_popup_size_scale_percent_preference", 100)
@@ -744,11 +849,16 @@ object AppPreference {
     private val KEYBOARD_CORNER_BOTTOM_RIGHT_PREFERENCE =
         Pair("keyboard_corner_bottom_right_preference", true)
 
+    const val CONVERSION_KEEP_COMPOSING_TEXT_KEY = "conversion_keep_composing_text_preference"
+
     private val BUNSETSU_SEPARATION_PREFERENCE =
         Pair("conversion_bunsetsu_separation_preference", false)
 
     private val BUNSETSU_CURSOR_MOVE_PREFERENCE =
         Pair("conversion_bunsetsu_cursor_move_preference", false)
+
+    private val CONVERSION_KEEP_COMPOSING_TEXT_PREFERENCE =
+        Pair(CONVERSION_KEEP_COMPOSING_TEXT_KEY, false)
 
     private val RECONVERSION_PREFERENCE =
         Pair("reconversion_preference", false)
@@ -828,15 +938,15 @@ object AppPreference {
         Pair("conversion_candidates_romaji_enable_preference", false)
 
     private val LEARN_FIRST_CANDIDATE_DICTIONARY_PREFERENCE =
-        Pair("learn_first_candidate_dictionary_preference", false)
+        Pair("learn_first_candidate_dictionary_preference", true)
 
     private val LEARN_DICTIONARY_ALLOW_MIXED_SYMBOLS_NUMBERS_PREFERENCE =
         Pair("learn_dictionary_allow_mixed_symbols_numbers_preference", true)
 
     private val ENABLE_PREDICTION_SEARCH_LEARN_DICTIONARY_PREFERENCE =
-        Pair("enable_prediction_search_learn_dictionary_preference", false)
+        Pair("enable_prediction_search_learn_dictionary_preference", true)
 
-    private val LEARN_PREDICTION_PREFERENCE = Pair("learn_prediction_preference", 4)
+    private val LEARN_PREDICTION_PREFERENCE = Pair("learn_prediction_preference", DEFAULT_LEARN_PREDICTION_START)
     private val LEARN_PREDICTION_CANDIDATE_LIMIT_PREFERENCE =
         Pair("learn_dictionary_prediction_candidate_limit_preference", 4)
     private val USER_DICTIONARY_PREDICTION_CANDIDATE_LIMIT_PREFERENCE =
@@ -1002,7 +1112,7 @@ object AppPreference {
         Pair("enable_zenz_right_context_preference", false)
 
     private val TYPO_CORRECTION_JA_FLICK =
-        Pair("enable_typo_correction_japanese_flick_keyboard_preference", false)
+        Pair("enable_typo_correction_japanese_flick_keyboard_preference", true)
 
     private val TYPO_CORRECTION_EN_QWERTY =
         Pair("enable_typo_correction_qwerty_english_keyboard_preference", false)
@@ -1015,6 +1125,61 @@ object AppPreference {
 
     private val TYPO_CORRECTION_JA_FLICK_OFFSET_SCORE_PREFERENCE =
         Pair("enable_typo_correction_japanese_flick_keyboard_offset_score_preference", 3000)
+
+    private val ENABLE_JOINT_IME_RERANKER =
+        Pair("enable_joint_ime_reranker_preference", true)
+
+    private val JOINT_IME_RERANKER_STYLE =
+        Pair("joint_ime_reranker_style_preference", "standard")
+
+    internal fun defaultNazunaThreads(
+        availableProcessors: Int = Runtime.getRuntime().availableProcessors(),
+    ): Int = com.kazumaproject.markdownhelperkeyboard.joint_ime.CandidateReranker.defaultNazunaThreads(availableProcessors)
+
+    private val JOINT_IME_RERANKER_THREADS =
+        Pair("joint_ime_reranker_threads_preference", defaultNazunaThreads().toString())
+
+    private val JOINT_IME_RERANKER_MAX_CANDIDATES =
+        Pair("joint_ime_reranker_max_candidates_preference", "16")
+
+    private val NAZUNA_CUSTOM_MODEL_PATH =
+        Pair("nazuna_custom_model_path_preference", "")
+
+    private val NAZUNA_CUSTOM_MODEL_NAME =
+        Pair("nazuna_custom_model_name_preference", "")
+
+    private val ENABLE_SMART_JAPANESE_CORRECTION =
+        Pair("enable_smart_japanese_correction_preference", true)
+
+    private val USABILITY_ONBOARDING_COMPLETED_PREFERENCE =
+        Pair("usability_onboarding_completed_preference", false)
+
+    // Only settings written by an onboarding trial belong in its saved state.
+    internal val onboardingTrialKeys by lazy {
+        setOf(
+            SAVE_LAST_USED_KEYBOARD_POSITION.first, KEYBOARD_ORDER.first,
+            TENKEY_SWITCH_QWERTY_PREFERENCE.first, TABLET_TENKEY_SWITCH_QWERTY_PREFERENCE.first,
+            FLICK_INPUT_ONLY.first, TIME_SAME_PRONOUNCE_TYPING.first, FLICK_SENSITIVITY.first,
+            TENKEY_KEYMAP_GUIDE_PREFERENCE.first, SUMIRE_KEYMAP_GUIDE_JAPANESE_PREFERENCE.first,
+            NEW_SUMIRE_STYLE_KEY, SUMIRE_ENGLISH_QWERTY_PREFERENCE.first,
+            SPACE_HANKAKU_ENABLE.first, "tenkey_space_flick_preference",
+            CONVERSION_KEEP_COMPOSING_TEXT_KEY, BUNSETSU_SEPARATION_PREFERENCE.first,
+            NEW_SUMIRE_METHOD_KEY, QWERTY_ROMAJI_GLIDE_INPUT_PREFERENCE.first,
+            QWERTY_GLIDE_INPUT_PREFERENCE.first, QWERTY_SHOW_NUMBER_BUTTONS.first,
+            CONVERSION_KEY_SWIPE_CURSOR_MOVE_PREFERENCE.first, DELETE_KEY_LEFT_FLICK_PREFERENCE.first,
+            LIVE_CONVERSION_ENABLE.first, LIVE_CONVERSION_START_LENGTH.first,
+            LIVE_CONVERSION_CANDIDATE_YOMI.first, ZERO_QUERY_SUGGESTION_PREFERENCE.first,
+            ENABLE_SMART_JAPANESE_CORRECTION.first, TYPO_CORRECTION_JA_FLICK.first, OMISSION_SEARCH.first,
+            ENABLE_JOINT_IME_RERANKER.first, JOINT_IME_RERANKER_STYLE.first,
+            CANDIDATE_COLUMN_PREFERENCE.first, CANDIDATE_TAB_PREFERENCE.first,
+            SHORTCUT_TOOLBAR_VISIBILITY_PREFERENCE.first,
+            SHORTCUT_TOOLBAR_INTEGRATED_IN_SUGGESTION_PREFERENCE.first,
+            EMOJI_CANDIDATE_ENABLE_PREFERENCE.first, EMOTICON_CANDIDATE_ENABLE_PREFERENCE.first,
+            VIBRATION_PREFERENCE.first, KEY_SOUND_PREFERENCE.first,
+            KEYBOARD_HEIGHT.first, QWERTY_KEYBOARD_HEIGHT.first,
+            KeyboardSkinId.PREFERENCE_KEY, InkThemePreferences.LAST_PRESET,
+        )
+    }
 
     fun startInitialization(context: Context) {
         synchronized(initializationStartLock) {
@@ -1072,6 +1237,9 @@ object AppPreference {
                 appContext.codeCacheDir.setReadOnly()
                 isTabletDevice = context.resources.getBoolean(CoreR.bool.isTablet)
                 loadedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
+                val isFreshStore = preferences.all.isEmpty()
+                initializeShortcutToolbarForNewUsers()
+                migrateLearningStrengthPreferenceIfNeeded(isFreshStore = isFreshStore)
                 CustomQwertyPopupPreferences.migrate(preferences)
                 com.kazumaproject.markdownhelperkeyboard.setting_activity.keyboard_size.IndependentKeyboardSizePreferences.migrate(preferences)
                 migrateCandidateHeightDefaultsIfNeeded()
@@ -1082,6 +1250,8 @@ object AppPreference {
                 migrateGojuonKeyboardTypeIfNeeded(context)
                 migrateSumirePreferenceIfNeeded()
                 removeRetiredFlickPreferences()
+                removeRetiredCustomKeyboardInputModePreferences()
+                InkThemePreferences.restorePalette(preferences, startup = true)
                 initialized = true
                 initialization.complete(Unit)
             } catch (failure: Throwable) {
@@ -1090,6 +1260,16 @@ object AppPreference {
             } finally {
                 initializingThread = null
             }
+        }
+    }
+
+    private fun initializeShortcutToolbarForNewUsers() {
+        val visibilityKey = SHORTCUT_TOOLBAR_VISIBILITY_PREFERENCE.first
+        // Check before migrations populate a new store. Older stores may omit both switches.
+        if (preferences.contains(visibilityKey) || preferences.all.isNotEmpty()) return
+        preferences.edit {
+            it.putBoolean(visibilityKey, true)
+            it.putBoolean(SHORTCUT_TOOLBAR_INTEGRATED_IN_SUGGESTION_PREFERENCE.first, true)
         }
     }
 
@@ -1499,6 +1679,15 @@ object AppPreference {
             it.putBoolean(TENKEY_KEYMAP_GUIDE_NUMBER_PREFERENCE.first, value)
         }
 
+    var tenkey_english_shift_mode_preference: Boolean
+        get() = preferences.getBoolean(
+            TENKEY_ENGLISH_SHIFT_MODE_PREFERENCE.first,
+            TENKEY_ENGLISH_SHIFT_MODE_PREFERENCE.second
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(TENKEY_ENGLISH_SHIFT_MODE_PREFERENCE.first, value)
+        }
+
     var flick_keymap_guide_layout: Boolean?
         get() = preferences.getBoolean(
             FLICK_KEYMAP_GUIDE_PREFERENCE.first, FLICK_KEYMAP_GUIDE_PREFERENCE.second
@@ -1532,6 +1721,15 @@ object AppPreference {
         )
         set(value) = preferences.edit {
             it.putBoolean(SUMIRE_KEYMAP_GUIDE_NUMBER_PREFERENCE.first, value)
+        }
+
+    var sumire_english_shift_mode_preference: Boolean
+        get() = preferences.getBoolean(
+            SUMIRE_ENGLISH_SHIFT_MODE_PREFERENCE.first,
+            SUMIRE_ENGLISH_SHIFT_MODE_PREFERENCE.second
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(SUMIRE_ENGLISH_SHIFT_MODE_PREFERENCE.first, value)
         }
 
     var flick_guide_text_size_sp_preference: Int?
@@ -1635,6 +1833,15 @@ object AppPreference {
             it.putBoolean(QWERTY_ENGLISH_DIRECT_INPUT_PREFERENCE.first, value)
         }
 
+    var qwerty_english_japanese_key_labels_preference: Boolean
+        get() = preferences.getBoolean(
+            QWERTY_ENGLISH_JAPANESE_KEY_LABELS_PREFERENCE.first,
+            QWERTY_ENGLISH_JAPANESE_KEY_LABELS_PREFERENCE.second
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(QWERTY_ENGLISH_JAPANESE_KEY_LABELS_PREFERENCE.first, value)
+        }
+
     var qwerty_glide_input_preference: Boolean
         get() = preferences.getBoolean(
             QWERTY_GLIDE_INPUT_PREFERENCE.first,
@@ -1642,6 +1849,42 @@ object AppPreference {
         )
         set(value) = preferences.edit {
             it.putBoolean(QWERTY_GLIDE_INPUT_PREFERENCE.first, value)
+        }
+
+    var qwerty_romaji_glide_input_preference: Boolean
+        get() = preferences.getBoolean(
+            QWERTY_ROMAJI_GLIDE_INPUT_PREFERENCE.first,
+            QWERTY_ROMAJI_GLIDE_INPUT_PREFERENCE.second
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(QWERTY_ROMAJI_GLIDE_INPUT_PREFERENCE.first, value)
+        }
+
+    var qwerty_romaji_glide_delete_by_word_preference: Boolean
+        get() = preferences.getBoolean(
+            QWERTY_ROMAJI_GLIDE_DELETE_BY_WORD_PREFERENCE.first,
+            QWERTY_ROMAJI_GLIDE_DELETE_BY_WORD_PREFERENCE.second
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(QWERTY_ROMAJI_GLIDE_DELETE_BY_WORD_PREFERENCE.first, value)
+        }
+
+    var qwerty_glide_trail_fade_ms_preference: Int
+        get() = preferences.getInt(
+            QWERTY_GLIDE_TRAIL_FADE_MS_PREFERENCE.first,
+            QWERTY_GLIDE_TRAIL_FADE_MS_PREFERENCE.second
+        ).coerceIn(100, 800)
+        set(value) = preferences.edit {
+            it.putInt(QWERTY_GLIDE_TRAIL_FADE_MS_PREFERENCE.first, value.coerceIn(100, 800))
+        }
+
+    var qwerty_glide_trail_width_tenths_dp_preference: Int
+        get() = preferences.getInt(
+            QWERTY_GLIDE_TRAIL_WIDTH_TENTHS_DP_PREFERENCE.first,
+            QWERTY_GLIDE_TRAIL_WIDTH_TENTHS_DP_PREFERENCE.second
+        ).coerceIn(30, 140)
+        set(value) = preferences.edit {
+            it.putInt(QWERTY_GLIDE_TRAIL_WIDTH_TENTHS_DP_PREFERENCE.first, value.coerceIn(30, 140))
         }
 
     var qwerty_glide_commit_previous_candidate_on_new_glide_preference: Boolean
@@ -1865,6 +2108,15 @@ object AppPreference {
         )
         set(value) = preferences.edit {
             it.putBoolean(SETTING_USE_NEW_HOME_SCREEN.first, value)
+        }
+
+    var last_seen_release_notes_version_code: Int
+        get() = preferences.getInt(
+            LAST_SEEN_RELEASE_NOTES_VERSION_CODE.first,
+            LAST_SEEN_RELEASE_NOTES_VERSION_CODE.second
+        )
+        set(value) = preferences.edit {
+            it.putInt(LAST_SEEN_RELEASE_NOTES_VERSION_CODE.first, value)
         }
 
     var candidate_tab_order: List<CandidateTab>
@@ -2385,13 +2637,76 @@ object AppPreference {
             it.putBoolean(CANDIDATE_ORDER_OVERRIDE_ENABLE.first, value ?: false)
         }
 
-    var learn_dictionary_preference: Boolean?
-        get() = preferences.getBoolean(
-            LEARN_DICTIONARY_PREFERENCE.first, LEARN_DICTIONARY_PREFERENCE.second
-        )
-        set(value) = preferences.edit {
-            it.putBoolean(LEARN_DICTIONARY_PREFERENCE.first, value ?: true)
+    fun migrateLearningStrengthPreferenceIfNeeded(isFreshStore: Boolean = false) {
+        val strengthKey = LEARN_DICTIONARY_STRENGTH_PREFERENCE.first
+        val legacyKey = LEARN_DICTIONARY_PREFERENCE.first
+        if (preferences.contains(strengthKey)) {
+            val resolved = learningStrength
+            if (preferences.getBoolean(legacyKey, !resolved.isEnabled) != resolved.isEnabled ||
+                preferences.getString(strengthKey, null) != resolved.preferenceValue
+            ) {
+                preferences.edit {
+                    it.putString(strengthKey, resolved.preferenceValue)
+                    it.putBoolean(legacyKey, resolved.isEnabled)
+                }
+            }
+            return
         }
+        val migrated = LearningStrength.resolve(
+            storedStrength = null,
+            hasLegacyEnabledKey = preferences.contains(legacyKey),
+            legacyEnabled = preferences.getBoolean(legacyKey, LEARN_DICTIONARY_PREFERENCE.second),
+            isExistingStore = !isFreshStore && preferences.all.isNotEmpty(),
+        )
+        preferences.edit {
+            it.putString(strengthKey, migrated.preferenceValue)
+            it.putBoolean(legacyKey, migrated.isEnabled)
+        }
+    }
+
+    var learn_dictionary_preference: Boolean?
+        get() = learningStrength.isEnabled
+        set(value) {
+            val enabled = value ?: true
+            preferences.edit {
+                it.putBoolean(LEARN_DICTIONARY_PREFERENCE.first, enabled)
+                if (!enabled) {
+                    it.putString(
+                        LEARN_DICTIONARY_STRENGTH_PREFERENCE.first,
+                        LearningStrength.OFF.preferenceValue,
+                    )
+                } else if (
+                    !preferences.contains(LEARN_DICTIONARY_STRENGTH_PREFERENCE.first) ||
+                    preferences.getString(LEARN_DICTIONARY_STRENGTH_PREFERENCE.first, null) ==
+                        LearningStrength.OFF.preferenceValue
+                ) {
+                    it.putString(
+                        LEARN_DICTIONARY_STRENGTH_PREFERENCE.first,
+                        LearningStrength.HIGH.preferenceValue,
+                    )
+                }
+            }
+        }
+
+    var learn_dictionary_strength_preference: String
+        get() = learningStrength.preferenceValue
+        set(value) {
+            val normalized = LearningStrength.fromPreference(value)
+            preferences.edit {
+                it.putString(LEARN_DICTIONARY_STRENGTH_PREFERENCE.first, normalized.preferenceValue)
+                it.putBoolean(LEARN_DICTIONARY_PREFERENCE.first, normalized.isEnabled)
+            }
+        }
+
+    val learningStrength: LearningStrength
+        get() = LearningStrength.resolve(
+            storedStrength = preferences.getString(LEARN_DICTIONARY_STRENGTH_PREFERENCE.first, null),
+            hasLegacyEnabledKey = preferences.contains(LEARN_DICTIONARY_PREFERENCE.first),
+            legacyEnabled = preferences.getBoolean(
+                LEARN_DICTIONARY_PREFERENCE.first,
+                LEARN_DICTIONARY_PREFERENCE.second,
+            ),
+        )
 
     var incognito_mode_detection_preference: Boolean
         get() = preferences.getBoolean(
@@ -2523,6 +2838,25 @@ object AppPreference {
         )
         set(value) = preferences.edit {
             it.putBoolean(ZERO_QUERY_SUGGESTION_PREFERENCE.first, value)
+        }
+
+    var zero_query_display_as_normal_candidate_preference: Boolean
+        get() = preferences.getBoolean(
+            ZERO_QUERY_DISPLAY_AS_NORMAL_CANDIDATE_PREFERENCE.first,
+            ZERO_QUERY_DISPLAY_AS_NORMAL_CANDIDATE_PREFERENCE.second,
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(ZERO_QUERY_DISPLAY_AS_NORMAL_CANDIDATE_PREFERENCE.first, value)
+        }
+
+    var zero_query_toggle_visibility_preference: Boolean
+        get() = preferences.getBoolean(ZERO_QUERY_TOGGLE_VISIBILITY_KEY, true)
+        set(value) = preferences.edit { it.putBoolean(ZERO_QUERY_TOGGLE_VISIBILITY_KEY, value) }
+
+    var zero_query_include_particles_and_punctuation_preference: Boolean
+        get() = preferences.getBoolean(ZERO_QUERY_INCLUDE_PARTICLES_AND_PUNCTUATION_KEY, true)
+        set(value) = preferences.edit {
+            it.putBoolean(ZERO_QUERY_INCLUDE_PARTICLES_AND_PUNCTUATION_KEY, value)
         }
 
     var time_same_pronounce_typing_preference: Int?
@@ -2836,11 +3170,11 @@ object AppPreference {
                 value.coerceIn(MIN_LIVE_CONVERSION_CANDIDATE_YOMI_SIZE, MAX_LIVE_CONVERSION_CANDIDATE_YOMI_SIZE))
         }
 
-    var delete_key_high_light_preference: Boolean?
-        get() = preferences.getBoolean(DELETE_KEY_HIGH_LIGHT.first, DELETE_KEY_HIGH_LIGHT.second)
-        set(value) = preferences.edit {
-            it.putBoolean(DELETE_KEY_HIGH_LIGHT.first, value ?: true)
-        }
+    val deleteTapSelectsPreviousCandidate: Boolean
+        get() = preferences.getString(
+            HENKAN_DELETE_TAP_ACTION.first,
+            HENKAN_DELETE_TAP_ACTION.second,
+        ) == "previous"
 
     var custom_keyboard_suggestion_preference: Boolean?
         get() = preferences.getBoolean(
@@ -2897,29 +3231,15 @@ object AppPreference {
             it.putString(LAST_USED_CUSTOM_KEYBOARD_STABLE_ID.first, value.orEmpty())
         }
 
-    fun saveCustomKeyboardLastDirectMode(key: String, value: Boolean) = preferences.edit {
-        it.putBoolean("$CUSTOM_KEYBOARD_LAST_DIRECT_MODE_PREFIX$key", value)
-    }
-
-    fun getCustomKeyboardLastDirectMode(key: String): Boolean? {
-        val preferenceKey = "$CUSTOM_KEYBOARD_LAST_DIRECT_MODE_PREFIX$key"
-        return if (preferences.contains(preferenceKey)) {
-            preferences.getBoolean(preferenceKey, false)
-        } else {
-            null
+    /** Remove retired per-layout SharedPreferences mode keys now owned by Room DB. */
+    private fun removeRetiredCustomKeyboardInputModePreferences() {
+        val retiredKeys = preferences.all.keys.filter { key ->
+            key.startsWith(CUSTOM_KEYBOARD_LAST_DIRECT_MODE_PREFIX) ||
+                key.startsWith(CUSTOM_KEYBOARD_LAST_ROMAJI_MODE_PREFIX)
         }
-    }
-
-    fun saveCustomKeyboardLastRomajiMode(key: String, value: Boolean) = preferences.edit {
-        it.putBoolean("$CUSTOM_KEYBOARD_LAST_ROMAJI_MODE_PREFIX$key", value)
-    }
-
-    fun getCustomKeyboardLastRomajiMode(key: String): Boolean? {
-        val preferenceKey = "$CUSTOM_KEYBOARD_LAST_ROMAJI_MODE_PREFIX$key"
-        return if (preferences.contains(preferenceKey)) {
-            preferences.getBoolean(preferenceKey, false)
-        } else {
-            null
+        if (retiredKeys.isEmpty()) return
+        preferences.edit { editor ->
+            retiredKeys.forEach(editor::remove)
         }
     }
 
@@ -3334,6 +3654,12 @@ object AppPreference {
             it.putBoolean(STABILIZE_CANDIDATE_STRIP_HEIGHT_KEY, value)
         }
 
+    var candidate_fullscreen_button_visibility_preference: Boolean
+        get() = preferences.getBoolean(CANDIDATE_FULLSCREEN_BUTTON_VISIBILITY_KEY, true)
+        set(value) = preferences.edit {
+            it.putBoolean(CANDIDATE_FULLSCREEN_BUTTON_VISIBILITY_KEY, value)
+        }
+
     var shortcut_toolbar_height_dp_preference: Int
         get() = preferences.getInt(
             SHORTCUT_TOOLBAR_HEIGHT_DP_PREFERENCE.first,
@@ -3383,6 +3709,10 @@ object AppPreference {
             preferences.getString(KeyboardSkinId.PREFERENCE_KEY, null)
         )
         set(value) = preferences.edit {
+            val current = keyboardSkin
+            if (current.isInk && !value.isInk) {
+                it.putString(InkThemePreferences.LAST_PRESET, current.preferenceValue)
+            }
             it.putString(KeyboardSkinId.PREFERENCE_KEY, value.preferenceValue)
         }
 
@@ -3494,6 +3824,22 @@ object AppPreference {
         return readIntPreference(CUSTOM_THEME_SHORTCUT_ICON_COLOR.first, defaultColor)
     }
 
+    var custom_theme_qwerty_symbol_keymap_text_color: Int
+        get() = getCustomThemeQwertySymbolKeymapTextColor(custom_theme_key_text_color)
+        set(value) = preferences.edit {
+            it.putInt(CUSTOM_THEME_QWERTY_SYMBOL_KEYMAP_TEXT_COLOR.first, value)
+        }
+
+    fun getCustomThemeQwertySymbolKeymapTextColor(defaultColor: Int): Int {
+        return readIntPreference(CUSTOM_THEME_QWERTY_SYMBOL_KEYMAP_TEXT_COLOR.first, defaultColor)
+    }
+
+    fun clearCustomThemeQwertySymbolKeymapTextColor() {
+        preferences.edit {
+            it.remove(CUSTOM_THEME_QWERTY_SYMBOL_KEYMAP_TEXT_COLOR.first)
+        }
+    }
+
     var delete_key_left_flick_preference: Boolean
         get() = preferences.getBoolean(
             DELETE_KEY_LEFT_FLICK_PREFERENCE.first,
@@ -3586,11 +3932,99 @@ object AppPreference {
         }
 
     var tenkey_special_key_label_scale_percent: Int
-        get() = preferences.getInt(TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY, 100).coerceIn(60, 150)
+        get() = preferences.getInt(
+            TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY,
+            TenKeySpecialKeyLabelScales.DEFAULT_PERCENT,
+        ).coerceIn(TenKeySpecialKeyLabelScales.MIN_PERCENT, TenKeySpecialKeyLabelScales.MAX_PERCENT)
         set(value) = preferences.edit {
-            if (value == 100) it.remove(TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY)
-            else it.putInt(TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY, value.coerceIn(60, 150))
+            if (value == TenKeySpecialKeyLabelScales.DEFAULT_PERCENT) {
+                it.remove(TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY)
+            } else {
+                it.putInt(
+                    TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY,
+                    value.coerceIn(
+                        TenKeySpecialKeyLabelScales.MIN_PERCENT,
+                        TenKeySpecialKeyLabelScales.MAX_PERCENT,
+                    ),
+                )
+            }
         }
+
+    private fun readTenkeySwitchScale(key: String): Int =
+        if (preferences.contains(key)) {
+            preferences.getInt(key, tenkey_special_key_label_scale_percent).coerceIn(
+                TenKeySpecialKeyLabelScales.MIN_PERCENT,
+                TenKeySpecialKeyLabelScales.MAX_PERCENT,
+            )
+        } else {
+            tenkey_special_key_label_scale_percent
+        }
+
+    private fun writeTenkeySwitchScale(key: String, value: Int) {
+        preferences.edit {
+            it.putInt(
+                key,
+                value.coerceIn(
+                    TenKeySpecialKeyLabelScales.MIN_PERCENT,
+                    TenKeySpecialKeyLabelScales.MAX_PERCENT,
+                ),
+            )
+        }
+    }
+
+    var tenkey_mode_key_three_state_scale_percent: Int
+        get() = readTenkeySwitchScale(TENKEY_MODE_KEY_THREE_STATE_SCALE_KEY)
+        set(value) = writeTenkeySwitchScale(TENKEY_MODE_KEY_THREE_STATE_SCALE_KEY, value)
+
+    var tenkey_mode_key_two_state_scale_percent: Int
+        get() = readTenkeySwitchScale(TENKEY_MODE_KEY_TWO_STATE_SCALE_KEY)
+        set(value) = writeTenkeySwitchScale(TENKEY_MODE_KEY_TWO_STATE_SCALE_KEY, value)
+
+    var tenkey_mode_key_kana_return_scale_percent: Int
+        get() = readTenkeySwitchScale(TENKEY_MODE_KEY_KANA_RETURN_SCALE_KEY)
+        set(value) = writeTenkeySwitchScale(TENKEY_MODE_KEY_KANA_RETURN_SCALE_KEY, value)
+
+    var tenkey_mode_key_english_return_scale_percent: Int
+        get() = readTenkeySwitchScale(TENKEY_MODE_KEY_ENGLISH_RETURN_SCALE_KEY)
+        set(value) = writeTenkeySwitchScale(TENKEY_MODE_KEY_ENGLISH_RETURN_SCALE_KEY, value)
+
+    var tenkey_number_switch_key_scale_percent: Int
+        get() = readTenkeySwitchScale(TENKEY_NUMBER_SWITCH_KEY_SCALE_KEY)
+        set(value) = writeTenkeySwitchScale(TENKEY_NUMBER_SWITCH_KEY_SCALE_KEY, value)
+
+    var tenkey_symbol_switch_key_scale_percent: Int
+        get() = readTenkeySwitchScale(TENKEY_SYMBOL_SWITCH_KEY_SCALE_KEY)
+        set(value) = writeTenkeySwitchScale(TENKEY_SYMBOL_SWITCH_KEY_SCALE_KEY, value)
+
+    val tenkeySpecialKeyLabelScales: TenKeySpecialKeyLabelScales
+        get() = TenKeySpecialKeyLabelScales(
+            threeStateModePercent = tenkey_mode_key_three_state_scale_percent,
+            twoStateModePercent = tenkey_mode_key_two_state_scale_percent,
+            twoStateKanaReturnPercent = tenkey_mode_key_kana_return_scale_percent,
+            twoStateEnglishReturnPercent = tenkey_mode_key_english_return_scale_percent,
+            numberKeyPercent = tenkey_number_switch_key_scale_percent,
+            symbolKeyPercent = tenkey_symbol_switch_key_scale_percent,
+        )
+
+    fun resetTenkeySpecialKeyLabelScales() {
+        preferences.edit { editor ->
+            editor.remove(TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY)
+            editor.remove(TENKEY_MODE_KEY_THREE_STATE_SCALE_KEY)
+            editor.remove(TENKEY_MODE_KEY_TWO_STATE_SCALE_KEY)
+            editor.remove(TENKEY_MODE_KEY_KANA_RETURN_SCALE_KEY)
+            editor.remove(TENKEY_MODE_KEY_ENGLISH_RETURN_SCALE_KEY)
+            editor.remove(TENKEY_NUMBER_SWITCH_KEY_SCALE_KEY)
+            editor.remove(TENKEY_SYMBOL_SWITCH_KEY_SCALE_KEY)
+        }
+    }
+
+    fun isTenkeySpecialKeyLabelScaleKey(key: String): Boolean = key == TENKEY_SPECIAL_KEY_LABEL_SCALE_KEY ||
+        key == TENKEY_MODE_KEY_THREE_STATE_SCALE_KEY ||
+        key == TENKEY_MODE_KEY_TWO_STATE_SCALE_KEY ||
+        key == TENKEY_MODE_KEY_KANA_RETURN_SCALE_KEY ||
+        key == TENKEY_MODE_KEY_ENGLISH_RETURN_SCALE_KEY ||
+        key == TENKEY_NUMBER_SWITCH_KEY_SCALE_KEY ||
+        key == TENKEY_SYMBOL_SWITCH_KEY_SCALE_KEY
 
     var gojuon_key_width_scale_percent: Int
         get() = preferences.getInt("gojuon_key_width_scale_percent", 100).coerceIn(60, 140)
@@ -3676,9 +4110,49 @@ object AppPreference {
             (mode?.let { listOf(it) } ?: KeyboardInputMode.entries).forEach { inputMode ->
                 editor.remove(modeKeySizeKey(surface, inputMode, false))
                 editor.remove(modeKeySizeKey(surface, inputMode, true))
+                if (surface == "tenkey") {
+                    editor.remove(tenkeySmallKeySizeKey(inputMode))
+                }
             }
         }
     }
+
+    fun tenkeySmallKeySize(mode: KeyboardInputMode): Float? {
+        val key = tenkeySmallKeySizeKey(mode)
+        return if (preferences.contains(key)) preferences.getFloat(key, 0f).takeIf { it.isFinite() }
+        else null
+    }
+
+    fun setTenkeySmallKeySize(mode: KeyboardInputMode, size: Float?) {
+        preferences.edit {
+            val key = tenkeySmallKeySizeKey(mode)
+            if (size == null) it.remove(key)
+            else {
+                require(size.isFinite())
+                it.putFloat(key, size.coerceIn(4f, 40f))
+            }
+        }
+    }
+
+    fun isQwertyKeySizePreference(key: String): Boolean =
+        key == QWERTY_KEY_TEXT_SIZE.first || key == QWERTY_SYMBOL_KEYMAP_TEXT_SIZE.first ||
+            key == QWERTY_SPECIAL_KEY_TEXT_SIZE.first || key == QWERTY_SPECIAL_KEY_ICON_SIZE.first
+
+    fun isTenkeyLetterSizeKey(key: String): Boolean =
+        KeyboardInputMode.entries.any { mode ->
+            key == modeKeySizeKey("tenkey", mode, false) ||
+                key == modeKeySizeKey("tenkey", mode, true) ||
+                key == tenkeySmallKeySizeKey(mode)
+        } || key == KEY_LETTER_SIZE.first
+
+    fun isSumireLetterSizeKey(key: String): Boolean =
+        KeyboardInputMode.entries.any { mode ->
+            key == modeKeySizeKey("sumire", mode, false) ||
+                key == modeKeySizeKey("sumire", mode, true)
+        }
+
+    private fun tenkeySmallKeySizeKey(mode: KeyboardInputMode): String =
+        "tenkey_${mode.name.lowercase(java.util.Locale.ROOT)}_small_key_text_size_sp"
 
     private fun modeKeySizeKey(surface: String, mode: KeyboardInputMode, guide: Boolean): String {
         require(surface == "tenkey" || surface == "sumire" || surface == "gojuon")
@@ -4008,6 +4482,15 @@ object AppPreference {
         )
         set(value) = preferences.edit {
             it.putBoolean(BUNSETSU_CURSOR_MOVE_PREFERENCE.first, value)
+        }
+
+    var conversion_keep_composing_text_preference: Boolean
+        get() = preferences.getBoolean(
+            CONVERSION_KEEP_COMPOSING_TEXT_PREFERENCE.first,
+            CONVERSION_KEEP_COMPOSING_TEXT_PREFERENCE.second
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(CONVERSION_KEEP_COMPOSING_TEXT_PREFERENCE.first, value)
         }
 
     var reconversion_preference: Boolean
@@ -4376,6 +4859,18 @@ object AppPreference {
         set(value) = preferences.edit {
             it.putBoolean(LEARN_FIRST_CANDIDATE_DICTIONARY_PREFERENCE.first, value)
         }
+
+    val learningEligibilityPolicy: LearningEligibilityPolicy
+        get() = LearningEligibilityPolicy(
+            allowMixed = learn_dictionary_allow_mixed_symbols_numbers_preference,
+            modes = SpecialCandidateKind.entries.associateWith { kind ->
+                when {
+                    !preferences.getBoolean(kind.enabledKey, false) -> LearningMode.OFF
+                    preferences.getBoolean(kind.standaloneKey, true) -> LearningMode.STANDALONE
+                    else -> LearningMode.CONTEXT
+                }
+            },
+        )
 
     var learn_dictionary_allow_mixed_symbols_numbers_preference: Boolean
         get() = preferences.getBoolean(
@@ -5077,6 +5572,15 @@ object AppPreference {
             it.putInt(SAVE_LAST_USED_KEYBOARD_POSITION.first, value)
         }
 
+    var usability_onboarding_completed_preference: Boolean
+        get() = preferences.getBoolean(
+            USABILITY_ONBOARDING_COMPLETED_PREFERENCE.first,
+            USABILITY_ONBOARDING_COMPLETED_PREFERENCE.second,
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(USABILITY_ONBOARDING_COMPLETED_PREFERENCE.first, value)
+        }
+
     var enable_zenz_right_context_preference: Boolean
         get() = preferences.getBoolean(
             ENABLE_ZENZ_RIGHT_CONTEXT_PREFERENCE.first,
@@ -5093,6 +5597,75 @@ object AppPreference {
         )
         set(value) = preferences.edit {
             it.putBoolean(TYPO_CORRECTION_JA_FLICK.first, value)
+        }
+
+    var enable_joint_ime_reranker_preference: Boolean
+        get() = preferences.getBoolean(
+            ENABLE_JOINT_IME_RERANKER.first,
+            ENABLE_JOINT_IME_RERANKER.second
+        )
+        set(value) = preferences.edit {
+            it.putBoolean(ENABLE_JOINT_IME_RERANKER.first, value)
+        }
+
+    var joint_ime_reranker_style_preference: String
+        get() = preferences.getString(
+            JOINT_IME_RERANKER_STYLE.first,
+            JOINT_IME_RERANKER_STYLE.second
+        ) ?: JOINT_IME_RERANKER_STYLE.second
+        set(value) = preferences.edit {
+            it.putString(JOINT_IME_RERANKER_STYLE.first, value)
+        }
+
+    var joint_ime_reranker_threads_preference: Int
+        get() {
+            val defaultThreads = defaultNazunaThreads()
+            val parsed = runCatching {
+                preferences.getString(
+                    JOINT_IME_RERANKER_THREADS.first,
+                    defaultThreads.toString()
+                )?.toIntOrNull()
+            }.getOrNull() ?: runCatching {
+                preferences.getInt(JOINT_IME_RERANKER_THREADS.first, defaultThreads)
+            }.getOrNull() ?: defaultThreads
+            return parsed.coerceIn(1, 4)
+        }
+        set(value) = preferences.edit {
+            it.putString(JOINT_IME_RERANKER_THREADS.first, value.coerceIn(1, 4).toString())
+        }
+
+    var joint_ime_reranker_max_candidates_preference: Int
+        get() {
+            val parsed = runCatching {
+                preferences.getString(
+                    JOINT_IME_RERANKER_MAX_CANDIDATES.first,
+                    JOINT_IME_RERANKER_MAX_CANDIDATES.second
+                )?.toIntOrNull()
+            }.getOrNull() ?: runCatching {
+                preferences.getInt(JOINT_IME_RERANKER_MAX_CANDIDATES.first, 16)
+            }.getOrNull() ?: 16
+            return parsed.coerceIn(2, 32)
+        }
+        set(value) = preferences.edit {
+            it.putString(JOINT_IME_RERANKER_MAX_CANDIDATES.first, value.coerceIn(2, 32).toString())
+        }
+
+    var nazuna_custom_model_path_preference: String
+        get() = preferences.getString(
+            NAZUNA_CUSTOM_MODEL_PATH.first,
+            NAZUNA_CUSTOM_MODEL_PATH.second
+        ) ?: NAZUNA_CUSTOM_MODEL_PATH.second
+        set(value) = preferences.edit {
+            it.putString(NAZUNA_CUSTOM_MODEL_PATH.first, value)
+        }
+
+    var nazuna_custom_model_name_preference: String
+        get() = preferences.getString(
+            NAZUNA_CUSTOM_MODEL_NAME.first,
+            NAZUNA_CUSTOM_MODEL_NAME.second
+        ) ?: NAZUNA_CUSTOM_MODEL_NAME.second
+        set(value) = preferences.edit {
+            it.putString(NAZUNA_CUSTOM_MODEL_NAME.first, value)
         }
 
     var enable_typo_correction_qwerty_english_keyboard_preference: Boolean
@@ -5294,6 +5867,7 @@ object AppPreference {
     }
 
     private val customThemeBackup by lazy {
+        val gesturePrefixes = KeyboardSkinId.entries.filter { it.isKeyGesture }.map { SkinFlowSettings.prefix(it) }
         CustomThemeBackup(
             preferenceDefaults = listOf(
                 KEYBOARD_THEME_MODE,
@@ -5309,6 +5883,7 @@ object AppPreference {
                 CUSTOM_THEME_CANDIDATE_EMPTY_POPUP_BG_COLOR,
                 CUSTOM_THEME_CANDIDATE_EMPTY_POPUP_TEXT_COLOR,
                 CUSTOM_THEME_SHORTCUT_ICON_COLOR,
+                CUSTOM_THEME_QWERTY_SYMBOL_KEYMAP_TEXT_COLOR,
                 KEY_POPUP_USE_CUSTOM_COLOR,
                 KEY_POPUP_BACKGROUND_COLOR,
                 KEY_POPUP_TEXT_COLOR,
@@ -5335,17 +5910,26 @@ object AppPreference {
                 KEYBOARD_CORNER_RADIUS_DP_PREFERENCE.first to 0..64,
                 LIQUID_GLASS_BLUR_RADIUS.first to 0..255,
                 LIQUID_GLASS_KEY_ALPHA.first to 0..255,
-            ),
+            ) + InkThemePreferences.backupRanges + gesturePrefixes.associate { it + "strength" to 0..2 },
             stringValues = mapOf(
                 KEYBOARD_THEME_MODE.first to setOf("default", "light", "dark", "custom"),
                 KeyboardSkinId.PREFERENCE_KEY to KeyboardSkinId.entries.map { it.preferenceValue }.toSet(),
+            ) + InkThemePreferences.backupValues,
+            extensionGroups = listOf(InkThemePreferences.backupFields) + gesturePrefixes.map { prefix ->
+                mapOf(prefix + "inside" to true, prefix + "strength" to 1)
+            },
+            optionalKeys = setOf(
+                CUSTOM_THEME_QWERTY_SYMBOL_KEYMAP_TEXT_COLOR.first,
             ),
         )
     }
 
     internal fun exportCustomThemeToJson(): String = customThemeBackup.export(preferences)
 
-    internal fun importCustomThemeFromJson(input: InputStream) = customThemeBackup.restore(input, preferences)
+    internal fun importCustomThemeFromJson(input: InputStream) {
+        customThemeBackup.restore(input, preferences)
+        InkThemePreferences.restorePalette(preferences)
+    }
 
     /**
      * SharedPreferences 全体を JSON として書き出す（将来キーが増えても自動対応）
@@ -5417,8 +6001,12 @@ object AppPreference {
         }
         migrateSumireKeymapGuideModesIfNeeded()
         migrateGojuonKeyboardTypeIfNeeded()
+        migrateLearningStrengthPreferenceIfNeeded(isFreshStore = false)
         CustomQwertyPopupPreferences.migrate(preferences)
         com.kazumaproject.markdownhelperkeyboard.setting_activity.keyboard_size.IndependentKeyboardSizePreferences.migrate(preferences)
+        removeRetiredFlickPreferences()
+        removeRetiredCustomKeyboardInputModePreferences()
+        InkThemePreferences.restorePalette(preferences)
         return backup.shortcutIds
     }
 

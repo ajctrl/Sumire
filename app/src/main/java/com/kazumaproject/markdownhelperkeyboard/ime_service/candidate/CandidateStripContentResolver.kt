@@ -1,8 +1,28 @@
 package com.kazumaproject.markdownhelperkeyboard.ime_service.candidate
 
+import com.kazumaproject.markdownhelperkeyboard.short_cut.ShortcutType
+
 object CandidateStripContentResolver {
 
-    fun resolve(state: CandidateStripInputState): CandidateStripContent {
+    fun resolve(
+        state: CandidateStripInputState,
+        awaitingCandidates: Boolean = false,
+        allowAwaitingWithTail: Boolean = false,
+    ): CandidateStripContent {
+        if (awaitingCandidates && state.candidatesShown && !state.inputStringEmpty &&
+            (state.tailEmpty || allowAwaitingWithTail) && !state.symbolKeyboardShown && !state.selectionActionsShown &&
+            !state.editorTextSelected
+        ) {
+            return CandidateStripContent.AwaitingCandidates(
+                shortcutItems = if (state.shortcutToolbarVisible && state.shortcutToolbarIntegratedInSuggestion) {
+                    // Both actions require an empty preedit, even while the editor write is deferred.
+                    state.shortcutItems.filterNot {
+                        it == ShortcutType.SELECT_ALL || it == ShortcutType.INPUT_BEHAVIOR_TOGGLE
+                    }
+                } else emptyList(),
+                inlineSuggestionToggle = state.inlineSuggestionToggle,
+            )
+        }
         if (shouldShowExpandedShortcutEntry(state)) {
             return CandidateStripContent.ExpandedShortcutEntry(
                 shortcutItems = state.shortcutItems,
@@ -26,6 +46,8 @@ object CandidateStripContentResolver {
             return CandidateStripContent.ZeroQuerySuggestions(
                 candidates = state.zeroQueryCandidates,
                 inlineSuggestionToggle = state.inlineSuggestionToggle,
+                useNormalCandidateStyle = state.zeroQueryDisplayAsNormalCandidate,
+                showToggle = canToggleZeroQuery(state),
             )
         }
         if (state.customLayoutPickerShown) {
@@ -34,7 +56,11 @@ object CandidateStripContentResolver {
                 inlineSuggestionToggle = state.inlineSuggestionToggle,
             )
         }
-        val clipboardPreview = resolveClipboardPreviewOrNull(state)
+        val showZeroQueryToggle = !state.zeroQueryVisible &&
+            canShowZeroQuerySurface(state) && canToggleZeroQuery(state)
+        // An explicit switch to shortcuts should open the toolbar even with a pending clip.
+        val showZeroQueryShortcuts = showZeroQueryToggle && state.zeroQueryDisplayAsNormalCandidate
+        val clipboardPreview = if (showZeroQueryShortcuts) null else resolveClipboardPreviewOrNull(state)
         val quickActions = resolveQuickActions(state)
         val showShortcutEntry = shouldShowShortcutEntryForEmptyState(
             state = state,
@@ -44,7 +70,6 @@ object CandidateStripContentResolver {
             state = state,
             clipboardPreview = clipboardPreview
         )
-        val showZeroQueryToggle = shouldShowZeroQueryToggle(state)
         if (
             clipboardPreview != null ||
             quickActions.hasAnyAction ||
@@ -60,6 +85,7 @@ object CandidateStripContentResolver {
                 shortcutItems = state.shortcutItems,
                 showIntegratedShortcuts = showIntegratedShortcuts,
                 showZeroQueryToggle = showZeroQueryToggle,
+                useNormalZeroQueryToggleIcon = showZeroQueryShortcuts,
                 inlineSuggestionToggle = state.inlineSuggestionToggle,
             )
         }
@@ -95,12 +121,15 @@ object CandidateStripContentResolver {
     }
 
     private fun shouldShowZeroQuerySuggestions(state: CandidateStripInputState): Boolean {
-        return state.zeroQueryVisible && canShowZeroQuerySurface(state)
+        // A retained list must not be stranded if the toolbar is disabled or becomes empty.
+        return canShowZeroQuerySurface(state) && (state.zeroQueryVisible || !canSwitchToShortcuts(state))
     }
 
-    private fun shouldShowZeroQueryToggle(state: CandidateStripInputState): Boolean {
-        return !state.zeroQueryVisible && canShowZeroQuerySurface(state)
-    }
+    private fun canSwitchToShortcuts(state: CandidateStripInputState): Boolean =
+        state.zeroQueryToggleEnabled && canShowShortcutEntry(state)
+
+    private fun canToggleZeroQuery(state: CandidateStripInputState): Boolean =
+        state.includeZeroQueryToggle && canSwitchToShortcuts(state)
 
     private fun canShowZeroQuerySurface(state: CandidateStripInputState): Boolean {
         if (!state.includeZeroQuery) return false

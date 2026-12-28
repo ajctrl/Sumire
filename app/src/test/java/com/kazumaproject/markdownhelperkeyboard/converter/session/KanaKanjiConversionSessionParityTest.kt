@@ -9,12 +9,23 @@ import com.kazumaproject.markdownhelperkeyboard.converter.TestEngineFactory
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.Candidate
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_KATAKANA
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_HALF_WIDTH_KATAKANA
+import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_PARTIAL
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.ConversionCorrection
 import com.kazumaproject.markdownhelperkeyboard.converter.date.DateCandidateConfig
 import com.kazumaproject.markdownhelperkeyboard.converter.date.DateCandidateFormat
 import com.kazumaproject.markdownhelperkeyboard.converter.engine.PredictionConfig
+import com.kazumaproject.markdownhelperkeyboard.joint_ime.JointCandidateFusion
+import com.kazumaproject.markdownhelperkeyboard.joint_ime.JointCandidatePoolBuilder
+import com.kazumaproject.markdownhelperkeyboard.learning.LearningStrength
+import com.kazumaproject.markdownhelperkeyboard.learning.database.LearnEntity
+import com.kazumaproject.markdownhelperkeyboard.repository.LearnRepository
 import com.kazumaproject.markdownhelperkeyboard.repository.UserDictionaryRepository
 import com.kazumaproject.markdownhelperkeyboard.user_dictionary.database.UserWord
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +34,7 @@ import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
@@ -560,6 +572,185 @@ class KanaKanjiConversionSessionParityTest {
     }
 
     @Test
+    fun fullWidthBracketsReturnRelatedSymbolCandidatesInEveryJapaneseMode() = runBlocking {
+        val expectedByInput = mapOf(
+            "（" to listOf("（", "(", "「", "『", "【", "［", "〈", "《"),
+            "）" to listOf("）", ")", "」", "』", "】", "］", "〉", "》"),
+            "［" to listOf("［", "[", "（", "「"),
+            "］" to listOf("］", "]", "）", "」"),
+            "（）" to listOf("（）", "()", "「」", "『』", "【】"),
+            "－＞" to listOf("→"),
+            "！＝" to listOf("≠"),
+        )
+        val modes = listOf(
+            CandidateQueryMode.NO_TAB_DEFAULT,
+            CandidateQueryMode.PREDICTION,
+            CandidateQueryMode.CONVERSION,
+        )
+
+        for (backend in ConversionBackend.entries) {
+            val session = KanaKanjiConversionSession(engine, backend)
+            try {
+                for ((input, expectedSymbols) in expectedByInput) {
+                    for (bunsetsu in listOf(false, true)) {
+                        val mergedStringsByMode = LinkedHashMap<CandidateQueryMode, List<String>>()
+                        for (mode in modes) {
+                            val result = session.query(request(input, mode, bunsetsu))
+                            val merged = CandidateDisplayMerger.merge(result.candidates)
+                            val strings = merged.map { it.string }
+                            val context = "$backend/input=$input/mode=$mode/bunsetsu=$bunsetsu -> $strings"
+                            for (expected in expectedSymbols) {
+                                assertTrue("Missing '$expected' for $context", expected in strings)
+                            }
+                            if (input == "（" || input == "）") {
+                                assertEquals(
+                                    "Top candidate must stay the typed full-width bracket for $context",
+                                    input,
+                                    strings.firstOrNull(),
+                                )
+                            }
+                            assertTrue(
+                                "All non-partial candidates must preserve input length for $context",
+                                result.candidates
+                                    .filter { it.type != CANDIDATE_TYPE_PARTIAL }
+                                    .all { it.effectiveLength == input.length },
+                            )
+                            mergedStringsByMode[mode] = strings
+                        }
+                        assertEquals(
+                            "PREDICTION must match NO_TAB_DEFAULT for $backend/input=$input/bunsetsu=$bunsetsu",
+                            mergedStringsByMode.getValue(CandidateQueryMode.NO_TAB_DEFAULT),
+                            mergedStringsByMode.getValue(CandidateQueryMode.PREDICTION),
+                        )
+                    }
+                }
+
+                // Already half-width brackets stay consistent between NO_TAB_DEFAULT and PREDICTION.
+                for (input in listOf("(", ")")) {
+                    for (bunsetsu in listOf(false, true)) {
+                        val original = CandidateDisplayMerger.merge(
+                            session.query(request(input, CandidateQueryMode.NO_TAB_DEFAULT, bunsetsu)).candidates,
+                        ).map { it.string }
+                        val prediction = CandidateDisplayMerger.merge(
+                            session.query(request(input, CandidateQueryMode.PREDICTION, bunsetsu)).candidates,
+                        ).map { it.string }
+                        assertEquals(
+                            "$backend/input=$input/bunsetsu=$bunsetsu PREDICTION must match NO_TAB_DEFAULT",
+                            original,
+                            prediction,
+                        )
+                    }
+                }
+
+                // Exact bracket symbols still appear in PREDICTION when completion settings are OFF
+                // as long as showSymbolCandidates remains ON.
+                val completionOffConfig = PredictionConfig(
+                    japanesePredictionEnabled = false,
+                    symbolEmojiEnabled = false,
+                    showSymbolCandidates = true,
+                )
+                for (input in listOf("（", "）")) {
+                    for (bunsetsu in listOf(false, true)) {
+                        val result = session.query(
+                            request(input, CandidateQueryMode.PREDICTION, bunsetsu)
+                                .copy(predictionConfig = completionOffConfig),
+                        )
+                        val expectedHalf = if (input == "（") "(" else ")"
+                        assertTrue(
+                            "$backend/input=$input/bunsetsu=$bunsetsu expected $expectedHalf",
+                            result.candidates.any { it.string == expectedHalf },
+                        )
+                    }
+                }
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    @Test
+    fun fullWidthBracketsSurviveIncrementalEditsAndNonSymbolEdgeInputs() = runBlocking {
+        val session = KanaKanjiConversionSession(engine, ConversionBackend.INCREMENTAL_SESSION)
+        try {
+            for (bunsetsu in listOf(false, true)) {
+                // Append "（" -> "（）", then backspace back to "（".
+                val firstOpen = session.query(request("（", CandidateQueryMode.PREDICTION, bunsetsu))
+                assertTrue(firstOpen.candidates.any { it.string == "(" })
+
+                val pair = session.query(request("（）", CandidateQueryMode.PREDICTION, bunsetsu))
+                assertTrue(pair.candidates.any { it.string == "()" })
+                assertTrue(pair.candidates.any { it.string == "「」" })
+
+                val backToOpen = session.query(request("（", CandidateQueryMode.PREDICTION, bunsetsu))
+                assertTrue(backToOpen.candidates.any { it.string == "(" })
+                assertTrue(backToOpen.candidates.any { it.string == "「" })
+
+                // Transition from kana -> mixed kana+bracket -> standalone bracket.
+                session.query(request("あ", CandidateQueryMode.PREDICTION, bunsetsu))
+                val mixed = session.query(request("あ（", CandidateQueryMode.PREDICTION, bunsetsu))
+                assertFalse(mixed.candidates.any { it.string == "「" })
+
+                val afterMixed = session.query(request("（", CandidateQueryMode.PREDICTION, bunsetsu))
+                assertTrue(afterMixed.candidates.any { it.string == "(" })
+
+                // Whitespace-containing and surrogate-pair inputs must not crash or leak bracket lists.
+                val withSpace = session.query(request("（ ", CandidateQueryMode.PREDICTION, bunsetsu))
+                assertFalse(withSpace.candidates.any { it.string == "「" })
+
+                val emoji = session.query(request("😀", CandidateQueryMode.PREDICTION, bunsetsu))
+                assertFalse(emoji.candidates.any { it.string == "(" })
+            }
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun fullWidthBracketsRespectShowSymbolCandidatesSettingAndInputLength() = runBlocking {
+        val session = KanaKanjiConversionSession(engine, ConversionBackend.LEGACY)
+        val hiddenConfig = PredictionConfig(showSymbolCandidates = false)
+        try {
+            for (mode in listOf(
+                CandidateQueryMode.NO_TAB_DEFAULT,
+                CandidateQueryMode.PREDICTION,
+                CandidateQueryMode.CONVERSION,
+            )) {
+                for (bunsetsu in listOf(false, true)) {
+                    val open = session.query(
+                        request("（", mode, bunsetsu).copy(predictionConfig = hiddenConfig),
+                    )
+                    assertFalse(
+                        "$mode/bunsetsu=$bunsetsu should hide related open brackets",
+                        open.candidates.any { it.string == "(" || it.string == "「" },
+                    )
+
+                    val close = session.query(
+                        request("）", mode, bunsetsu).copy(predictionConfig = hiddenConfig),
+                    )
+                    assertFalse(
+                        "$mode/bunsetsu=$bunsetsu should hide related close brackets",
+                        close.candidates.any { it.string == ")" || it.string == "」" },
+                    )
+
+                    // NFKC-expanding symbols (e.g. "…" -> "...") must still report input length (1),
+                    // not the expanded NFKC string length (3), so tail filtering stays consistent.
+                    val ellipsis = session.query(request("…", mode, bunsetsu))
+                    assertTrue(
+                        "$mode/bunsetsu=$bunsetsu ellipsis should include related symbol candidates",
+                        ellipsis.candidates.any { it.string == "…" || it.string == "..." },
+                    )
+                    assertTrue(
+                        "$mode/bunsetsu=$bunsetsu ellipsis effectiveLength must match input length",
+                        ellipsis.candidates.all { it.effectiveLength == 1 },
+                    )
+                }
+            }
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun cancelledInPlaceAppendIsDiscardedBeforeNextRequest() = runBlocking {
         val localEngine = TestEngineFactory.create()
         val repository = mock<UserDictionaryRepository>()
@@ -680,6 +871,212 @@ class KanaKanjiConversionSessionParityTest {
             legacyResult.bunsetsuResult?.splitPatterns,
             incrementalResult.bunsetsuResult?.splitPatterns,
         )
+    }
+
+    @Test
+    fun tailDakutenSubstitutionReusesPrefixAndMatchesLegacy() = runBlocking {
+        for (bunsetsu in listOf(false, true)) {
+            for (omissionAndFlick in listOf(false, true)) {
+                val legacy = KanaKanjiConversionSession(engine, ConversionBackend.LEGACY)
+                val incremental = KanaKanjiConversionSession(engine, ConversionBackend.INCREMENTAL_SESSION)
+                incremental.enablePerformanceProbe()
+
+                val sequence = listOf(
+                    "わたしのなま",
+                    "わたしのなまえ",
+                    "わたしのなまえは",
+                    "わたしのなまえはな",
+                    "わたしのなまえはなか",
+                    "わたしのなまえはなかの",
+                    "わたしのなまえはなかのて",
+                    "わたしのなまえはなかので", // dakuten swap て->で must reuse len=11 prefix & forwardDp
+                    "わたしのなまえはなかのです",
+                    "わたしのなまえはなかので", // 1-char backspace
+                    "わたしのなまえはなかのて", // swap back
+                )
+                for ((stepIndex, input) in sequence.withIndex()) {
+                    val req = request(input, CandidateQueryMode.NO_TAB_DEFAULT, bunsetsu).copy(
+                        n = 8,
+                        omissionSearchEnabled = omissionAndFlick,
+                        typoCorrectionJapaneseFlickEnabled = omissionAndFlick,
+                    )
+                    val legacyRes = legacy.query(req)
+                    val incRes = incremental.query(req)
+                    assertEquals(
+                        "Parity mismatch for '$input' (bunsetsu=$bunsetsu, corr=$omissionAndFlick)",
+                        legacyRes.candidates.fingerprint(),
+                        incRes.candidates.fingerprint(),
+                    )
+                    if (stepIndex == 7 && !bunsetsu) {
+                        val snap = incremental.performanceSnapshot()!!
+                        assertTrue("Expected graph append reuse on dakuten swap ($input)", snap.graphAppendReused)
+                        assertTrue("Expected forwardDp reuse on dakuten swap ($input)", snap.forwardDpReused)
+                    }
+                }
+
+                // Double-cycle は -> ば -> ぱ must keep reusing the len-1 prefix on both taps.
+                val haSeq = listOf(
+                    "わたしのなまえ",
+                    "わたしのなまえは",
+                    "わたしのなまえはは",
+                    "わたしのなまえはば",
+                    "わたしのなまえはぱ",
+                )
+                for (input in haSeq) {
+                    val req = request(input, CandidateQueryMode.NO_TAB_DEFAULT, bunsetsu).copy(
+                        n = 8,
+                        omissionSearchEnabled = omissionAndFlick,
+                        typoCorrectionJapaneseFlickEnabled = omissionAndFlick,
+                    )
+                    val legacyRes = legacy.query(req)
+                    val incRes = incremental.query(req)
+                    assertEquals(
+                        "Double-cycle parity mismatch for '$input' (bunsetsu=$bunsetsu, corr=$omissionAndFlick)",
+                        legacyRes.candidates.fingerprint(),
+                        incRes.candidates.fingerprint(),
+                    )
+                    if (input == "わたしのなまえはば" || input == "わたしのなまえはぱ") {
+                        val snap = incremental.performanceSnapshot()!!
+                        assertTrue("Expected graph reuse on '$input'", snap.graphAppendReused)
+                        assertTrue("Expected forwardDp reuse on '$input'", snap.forwardDpReused)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun manualLearnedScoreFlagSurvivesBunsetsuConversionAcrossBothBackends() = runBlocking {
+        val manualEntry = LearnEntity(
+            id = 1,
+            input = "きしょう",
+            out = "徽章",
+            score = 500,
+            baseScore = 500,
+            usageCount = 1,
+            explicitCount = 1,
+            isManualScore = true,
+        )
+        val learnRepo = mock<LearnRepository>()
+        whenever(learnRepo.findExactMatchesForConversion("きしょう")).thenReturn(listOf(manualEntry))
+        whenever(learnRepo.findCommonPrefixes("きしょう")).thenReturn(listOf(manualEntry))
+        whenever(learnRepo.findSuffixMatchesForConversion("きしょう", 4)).thenReturn(listOf(0 to manualEntry))
+        whenever(learnRepo.findSuffixMatchesForConversion("きしょう", 1)).thenReturn(emptyList())
+        whenever(learnRepo.findSuffixMatchesForConversion("きしょう", 2)).thenReturn(emptyList())
+        whenever(learnRepo.findSuffixMatchesForConversion("きしょう", 3)).thenReturn(emptyList())
+
+        for (backend in ConversionBackend.entries) {
+            val session = KanaKanjiConversionSession(engine, backend)
+            try {
+                val result = session.query(
+                    request("きしょう", CandidateQueryMode.CONVERSION, bunsetsu = false).copy(
+                        learnRepository = learnRepo,
+                        learningStrength = LearningStrength.LOW,
+                    ),
+                )
+                val emblem = result.candidates.firstOrNull { it.string == "徽章" }
+                assertTrue("Expected 徽章 candidate for $backend", emblem != null)
+                assertTrue(
+                    "Expected isManualLearnedScore=true for $backend in bunsetsu conversion path",
+                    emblem!!.isManualLearnedScore,
+                )
+
+                val pool = JointCandidatePoolBuilder.buildPool(
+                    rawInput = "きしょう",
+                    layerACandidates = result.candidates,
+                    learningStrength = LearningStrength.LOW,
+                    hasExternalContext = true,
+                )
+                val emblemInput = pool.first { it.surface == "徽章" }
+                assertTrue("Expected 徽章 pinned in Nazuna under LOW for $backend", emblemInput.isUserOrLearnedExact)
+                assertFalse(emblemInput.isLearnedExactOnly)
+
+                val lmScores = FloatArray(pool.size) { idx ->
+                    if (pool[idx].surface == "徽章") -9.0f else -1.0f
+                }
+                val fused = JointCandidateFusion.fuseAndRank(
+                    candidates = pool,
+                    lmScores = lmScores,
+                    hasExternalContext = true,
+                    rawInputLength = 4,
+                    learningStrength = LearningStrength.LOW,
+                )!!
+                assertEquals("Expected 徽章 to remain Rank #1 for $backend", "徽章", fused.first().input.surface)
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    @Test fun cancellationDuringManualScoreLookupPropagatesAndRollsBackIncrementalSession() = runBlocking {
+        val lookupEntered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val exactCallsForTarget = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val learnRepo = mock<LearnRepository>()
+        whenever(learnRepo.findCommonPrefixes(any())).thenReturn(emptyList())
+        whenever(learnRepo.findSuffixMatchesForConversion(any(), any())).thenReturn(emptyList())
+        whenever(learnRepo.findExactMatchesForConversion(any())).doSuspendableAnswer { invocation ->
+            val queryInput = invocation.getArgument<String>(0)
+            // First call for "きしょう" happens during graph build; the second happens in
+            // resolveManualLearnedOutputs() right before commitQueryTransaction().
+            if (queryInput == "きしょう" && exactCallsForTarget.incrementAndGet() >= 2) {
+                lookupEntered.complete(Unit)
+                gate.await()
+            }
+            emptyList()
+        }
+
+        val session = KanaKanjiConversionSession(engine, ConversionBackend.INCREMENTAL_SESSION)
+        try {
+            // Prime incremental session at "きしょ".
+            session.query(
+                request("きしょ", CandidateQueryMode.CONVERSION, bunsetsu = false).copy(
+                    learnRepository = learnRepo,
+                    learningStrength = LearningStrength.MEDIUM,
+                ),
+            )
+            assertEquals("きしょ", session.committedInput())
+
+            var queryReturnedNormally = false
+            var queryThrewCancellation = false
+            val job = async(Dispatchers.Default) {
+                try {
+                    session.query(
+                        request("きしょう", CandidateQueryMode.CONVERSION, bunsetsu = false).copy(
+                            learnRepository = learnRepo,
+                            learningStrength = LearningStrength.MEDIUM,
+                        ),
+                    )
+                    queryReturnedNormally = true
+                } catch (e: CancellationException) {
+                    queryThrewCancellation = true
+                    throw e
+                }
+            }
+            lookupEntered.await()
+            job.cancelAndJoin()
+            assertFalse(
+                "Expected query() not to return normally when cancelled during manual score lookup",
+                queryReturnedNormally,
+            )
+            assertTrue(
+                "Expected query() to propagate CancellationException instead of swallowing it",
+                queryThrewCancellation,
+            )
+
+            // Verify rollback left the incremental session transaction clean for subsequent queries.
+            exactCallsForTarget.set(Int.MIN_VALUE)
+            val followUp = session.query(
+                request("きしょう", CandidateQueryMode.CONVERSION, bunsetsu = false).copy(
+                    learnRepository = learnRepo,
+                    learningStrength = LearningStrength.MEDIUM,
+                ),
+            )
+            assertTrue(followUp.candidates.isNotEmpty())
+        } finally {
+            gate.cancel()
+            session.close()
+        }
     }
 
     private fun request(

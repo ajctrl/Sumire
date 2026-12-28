@@ -155,7 +155,7 @@ class RomajiMapFragment : Fragment() {
     }
 
     private fun observeMaps() {
-        lifecycleScope.launch {
+        viewLifecycleOwner.lifecycleScope.launch {
             repository.getAllMaps().collect { maps ->
                 romajiMapAdapter.submitList(maps)
             }
@@ -416,6 +416,7 @@ class RomajiMapFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        binding.romajiMapRecyclerView.adapter = null
         super.onDestroyView()
         _binding = null
     }

@@ -179,4 +179,87 @@ class SplitKeyboardPresentationTest {
         assertEquals(com.kazumaproject.core.R.drawable.language_japanese_kana_left_bold_24px, icon(right, 3))
     }
 
+    @Test fun splitEnglishQwertyHonorsJapaneseKeyLabelsPreference() {
+        val englishPane = binding()
+        val romajiPane = binding()
+
+        for (text in listOf("", "hello")) {
+            val englishPres = SplitKeyboardPresentation.resolve(
+                TenKeyQWERTYMode.TenKeyQWERTY, InputMode.ModeEnglish, text, false, false, true, 3
+            )
+            renderSplitKeyboardPresentation(
+                englishPane, TenKeyQWERTYMode.TenKeyQWERTY, englishPres, colors, "検索",
+                useJapaneseKeyLabelsInEnglish = true
+            )
+            val englishState = englishPane.qwertyViewFloating.snapshotUiState()
+            assertEquals("空白", englishState.spaceKeyText)
+            assertEquals(if (text.isNotEmpty()) "確定" else "検索", englishState.enterKeyText)
+
+            val romajiPres = SplitKeyboardPresentation.resolve(
+                TenKeyQWERTYMode.TenKeyQWERTYRomaji, InputMode.ModeJapanese, text, false, false, true, 3
+            )
+            renderSplitKeyboardPresentation(
+                romajiPane, TenKeyQWERTYMode.TenKeyQWERTYRomaji, romajiPres, colors, "検索",
+                useJapaneseKeyLabelsInEnglish = true
+            )
+            val romajiState = romajiPane.qwertyViewFloating.snapshotUiState()
+            assertEquals(if (text.isNotEmpty()) "変換" else "空白", romajiState.spaceKeyText)
+            assertEquals(if (text.isNotEmpty()) "確定" else "検索", romajiState.enterKeyText)
+        }
+    }
+
+    @Test fun splitTenkeyAndSumireKeepIndependentEnglishShiftPresentation() {
+        val tenkeyPane = binding()
+        tenkeyPane.keyboardViewFloating.setCurrentMode(InputMode.ModeEnglish)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val tenkeyPres = SplitKeyboardPresentation.resolve(
+            TenKeyQWERTYMode.Default, InputMode.ModeEnglish, "a", false, false, true, 3
+        )
+        renderSplitKeyboardPresentation(
+            tenkeyPane,
+            TenKeyQWERTYMode.Default,
+            tenkeyPres,
+            colors,
+            "search",
+            tenkeyEnglishShiftState = com.kazumaproject.tenkey.TenKeyEnglishShiftState.LOCKED,
+        )
+        assertEquals(
+            com.kazumaproject.core.R.drawable.caps_lock,
+            org.robolectric.Shadows.shadowOf(
+                tenkeyPane.keyboardViewFloating.findViewById<ImageView>(com.kazumaproject.tenkey.R.id.key_small_letter).drawable
+            ).createdFromResId
+        )
+
+        val sumirePane = binding()
+        sumirePane.customLayoutFloating.setKeyboard(
+            KeyboardDefaultLayouts.createFinalLayout(
+                KeyboardInputMode.ENGLISH, emptyMap(), "flick", "default", useEnglishShiftKey = true
+            )
+        )
+        renderSumireEnglishShiftPresentation(
+            sumirePane.customLayoutFloating,
+            KeyboardInputMode.ENGLISH,
+            shiftModeActive = true,
+            shift = com.kazumaproject.markdownhelperkeyboard.ime_service.CustomKeyboardShiftState.OFF,
+        )
+        val hasLowercaseAbc = (0 until sumirePane.customLayoutFloating.childCount)
+            .mapNotNull { sumirePane.customLayoutFloating.getChildAt(it) as? com.kazumaproject.custom_keyboard.view.AutoSizeButton }
+            .any { it.text.toString() == "abc" }
+        assertTrue(hasLowercaseAbc)
+
+        renderSumireEnglishShiftPresentation(
+            sumirePane.customLayoutFloating,
+            KeyboardInputMode.ENGLISH,
+            shiftModeActive = true,
+            shift = com.kazumaproject.markdownhelperkeyboard.ime_service.CustomKeyboardShiftState.ONE_SHOT,
+        )
+        val shiftBtn = (0 until sumirePane.customLayoutFloating.childCount)
+            .mapNotNull { sumirePane.customLayoutFloating.getChildAt(it) as? ImageView }
+            .first { it.contentDescription?.toString() == "Shift" }
+        val resId = (shiftBtn.drawable as? com.kazumaproject.core.ui.font.KeyboardFontGlyphDrawable)?.resourceId
+            ?: org.robolectric.Shadows.shadowOf(shiftBtn.drawable).createdFromResId
+        assertEquals(com.kazumaproject.core.R.drawable.shift_fill_24px, resId)
+    }
+
 }

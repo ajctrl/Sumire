@@ -33,7 +33,9 @@ import com.kazumaproject.custom_keyboard.data.usesFlexiblePlacement
 import com.kazumaproject.custom_keyboard.data.withCanonicalFlexibleBounds
 import com.kazumaproject.custom_keyboard.view.TfbiFlickDirection
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.CircularFlickMapping
+import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.CustomKeyboardInputModeState
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.CustomKeyboardLayout
+import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.CustomKeyboardLayoutWithInputMode
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.FlickMapping
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.FullKeyboardLayout
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.KeyDefinition
@@ -45,13 +47,19 @@ import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.specialKeyL
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.toDbStrings
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.toFlickAction
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.database.KeyboardLayoutDao
+import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.import_export.ImportableAssignedRomajiMap
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.import_export.ImportableKeyboardLayout
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.import_export.KeyboardLayoutImportError
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.import_export.KeyboardLayoutImportResult
+import com.kazumaproject.markdownhelperkeyboard.custom_romaji.database.RomajiMapEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -126,9 +134,21 @@ fun ensureStableIdsForLayouts(
 }
 
 @Singleton
-class KeyboardRepository @Inject constructor(
-    private val dao: KeyboardLayoutDao
+class KeyboardRepository internal constructor(
+    private val dao: KeyboardLayoutDao,
+    private val romajiMapRepository: RomajiMapRepository?,
+    unitTestMarker: Unit = Unit
 ) {
+    @Inject
+    constructor(
+        dao: KeyboardLayoutDao,
+        romajiMapRepository: RomajiMapRepository
+    ) : this(dao, romajiMapRepository, Unit)
+
+    constructor(dao: KeyboardLayoutDao) : this(dao, null, Unit)
+    // Key-only edits leave the layout metadata observed by the IME unchanged.
+    private val numberLayoutEdits = AtomicLong()
+    internal val numberLayoutRevision: Long get() = numberLayoutEdits.get()
 
     // -----------------------------
     // Export / Import
@@ -158,9 +178,30 @@ class KeyboardRepository @Inject constructor(
         var currentMaxOrder = dao.getMaxSortOrder()
         val importedLayouts = mutableListOf<ImportableKeyboardLayout>()
         val errors = mutableListOf<KeyboardLayoutImportError>()
+        val romajiRepo = romajiMapRepository
+        val knownRomajiMaps: MutableList<RomajiMapEntity>? =
+            if (romajiRepo != null && layouts.any { it.assignedRomajiMap != null }) {
+                romajiRepo.createDefaultMapIfNotExist()
+                romajiRepo.getAllMapsOneShot().toMutableList()
+            } else {
+                null
+            }
+        // An explicitly named "Map (1)" belongs to its own layout, regardless of import order.
+        val importedMapNames = layouts.mapNotNullTo(mutableSetOf()) {
+            (it.assignedRomajiMap as? ImportableAssignedRomajiMap.Custom)?.name
+        }
+        val resolvedCustomRomajiMapIds = mutableMapOf<ImportableAssignedRomajiMap.Custom, Long>()
 
         layouts.forEachIndexed { layoutIndex, importable ->
             try {
+                val resolvedRomajiMapId = resolveImportedRomajiMapId(
+                    assigned = importable.assignedRomajiMap,
+                    fallbackRomajiMapId = importable.layout.romajiMapId,
+                    romajiRepo = romajiRepo,
+                    knownMaps = knownRomajiMaps,
+                    importedMapNames = importedMapNames,
+                    resolvedCustomCache = resolvedCustomRomajiMapIds
+                )
                 val importName = normalizeImportedLayoutName(
                     layoutIndex = layoutIndex,
                     rawName = importable.layout.name
@@ -189,7 +230,8 @@ class KeyboardRepository @Inject constructor(
                     name = newName,
                     createdAt = System.currentTimeMillis(),
                     sortOrder = currentMaxOrder,
-                    stableId = stableIdToInsert
+                    stableId = stableIdToInsert,
+                    romajiMapId = resolvedRomajiMapId
                 )
 
                 // Imported numeric ids are never trusted. The DAO inserts with
@@ -297,6 +339,80 @@ class KeyboardRepository @Inject constructor(
         }
     }
 
+    private suspend fun resolveImportedRomajiMapId(
+        assigned: ImportableAssignedRomajiMap?,
+        fallbackRomajiMapId: Long?,
+        romajiRepo: RomajiMapRepository?,
+        knownMaps: MutableList<RomajiMapEntity>?,
+        importedMapNames: Set<String>,
+        resolvedCustomCache: MutableMap<ImportableAssignedRomajiMap.Custom, Long>
+    ): Long? {
+        if (assigned == null) return fallbackRomajiMapId
+        if (romajiRepo == null || knownMaps == null) return null
+        return when (assigned) {
+            ImportableAssignedRomajiMap.BuiltInDefault -> {
+                knownMaps.firstOrNull { !it.isDeletable }?.id
+                    ?: romajiRepo.getNonDeletableMap()?.id
+            }
+
+            is ImportableAssignedRomajiMap.Custom -> {
+                resolvedCustomCache[assigned]?.let { return it }
+                fun matchesRules(candidate: RomajiMapEntity): Boolean =
+                    candidate.isDeletable &&
+                        candidate.mapData == assigned.mapData &&
+                        candidate.autoSokuon == assigned.autoSokuon &&
+                        candidate.autoN == assigned.autoN
+
+                // A numbered alias is only needed when the original name is occupied.
+                // Always prefer an exact match, even if a numbered map has a lower ID.
+                val existingMatch = knownMaps.firstOrNull {
+                    it.name == assigned.name && matchesRules(it)
+                } ?: if (knownMaps.any { it.name == assigned.name }) {
+                    knownMaps.firstOrNull {
+                        it.name !in importedMapNames &&
+                            isNumberedRomajiMapName(it.name, assigned.name) &&
+                            matchesRules(it)
+                    }
+                } else null
+                if (existingMatch != null) {
+                    resolvedCustomCache[assigned] = existingMatch.id
+                    return existingMatch.id
+                }
+
+                var candidateName = assigned.name
+                var suffix = 1
+                while (knownMaps.any { it.name == candidateName } ||
+                    (candidateName != assigned.name && candidateName in importedMapNames)
+                ) {
+                    candidateName = "${assigned.name} ($suffix)"
+                    suffix++
+                }
+                val newEntity = RomajiMapEntity(
+                    id = 0,
+                    name = candidateName,
+                    mapData = assigned.mapData,
+                    isActive = false,
+                    isDeletable = true,
+                    autoSokuon = assigned.autoSokuon,
+                    autoN = assigned.autoN
+                )
+                val insertedId = romajiRepo.insertAndGetId(newEntity).takeIf { it > 0L }
+                if (insertedId != null) {
+                    knownMaps += newEntity.copy(id = insertedId)
+                    resolvedCustomCache[assigned] = insertedId
+                }
+                insertedId
+            }
+        }
+    }
+
+    private fun isNumberedRomajiMapName(candidateName: String, importedName: String): Boolean {
+        val prefix = "$importedName ("
+        if (!candidateName.startsWith(prefix) || !candidateName.endsWith(")")) return false
+        val numberPart = candidateName.substring(prefix.length, candidateName.length - 1)
+        return numberPart.toIntOrNull()?.let { it >= 1 && it.toString() == numberPart } == true
+    }
+
     private fun normalizeImportedLayoutName(layoutIndex: Int, rawName: String): String {
         return rawName.trim().takeIf { it.isNotEmpty() }
             ?: "Imported Keyboard ${layoutIndex + 1}"
@@ -326,8 +442,14 @@ class KeyboardRepository @Inject constructor(
 
     fun getLayouts(): Flow<List<CustomKeyboardLayout>> = dao.getLayoutsList()
 
+    fun getLayoutsWithInputModes(): Flow<List<CustomKeyboardLayoutWithInputMode>> =
+        dao.getLayoutsWithInputModes()
+
     suspend fun getLayoutsNotFlow(): List<CustomKeyboardLayout> =
         dao.getLayoutsListNotFlow()
+
+    suspend fun getLayoutsWithInputModesNotFlow(): List<CustomKeyboardLayoutWithInputMode> =
+        dao.getLayoutsWithInputModesNotFlow()
 
     suspend fun ensureStableIds() {
         val currentLayouts = dao.getLayoutsListNotFlow()
@@ -341,6 +463,41 @@ class KeyboardRepository @Inject constructor(
         ensureStableIds()
         return dao.getLayoutsListNotFlow()
     }
+
+    suspend fun getLayoutsWithInputModesNotFlowEnsuringStableIds(): List<CustomKeyboardLayoutWithInputMode> {
+        ensureStableIds()
+        return dao.getLayoutsWithInputModesNotFlow()
+    }
+
+    // The editor and IME share this singleton. Serialize the revision check and Room write
+    // with editor saves, including key-only saves that leave the layout metadata unchanged.
+    private val inputModeMutex = Mutex()
+    private val inputModeRevisions = ConcurrentHashMap<Long, Long>()
+
+    internal fun inputModeRevision(layoutId: Long): Long = inputModeRevisions[layoutId] ?: 0L
+
+    suspend fun updateLastRomajiMode(
+        layoutId: Long,
+        isRomaji: Boolean,
+        expectedRevision: Long = inputModeRevision(layoutId)
+    ) {
+        inputModeMutex.withLock {
+            if (expectedRevision == inputModeRevision(layoutId)) dao.updateLastRomajiMode(layoutId, isRomaji)
+        }
+    }
+
+    suspend fun updateLastDirectMode(
+        layoutId: Long,
+        isDirectMode: Boolean,
+        expectedRevision: Long = inputModeRevision(layoutId)
+    ) {
+        inputModeMutex.withLock {
+            if (expectedRevision == inputModeRevision(layoutId)) dao.updateLastDirectMode(layoutId, isDirectMode)
+        }
+    }
+
+    suspend fun getInputModeStateOneShot(layoutId: Long): CustomKeyboardInputModeState? =
+        dao.getInputModeStateOneShot(layoutId)
 
     suspend fun setCurrentLayoutUsageMode(
         layoutId: Long,
@@ -425,7 +582,8 @@ class KeyboardRepository @Inject constructor(
             sortOrder = nextTopSortOrder(),
             stableId = newStableId,
             isFlexiblePlacementLayout = layout.usesFlexiblePlacement(),
-            usageMode = layout.usageMode
+            usageMode = layout.usageMode,
+            romajiMapId = layout.romajiMapId
         )
         val parts = convertToDbModel(layout)
         val newLayoutId = dao.insertFullKeyboardLayout(
@@ -474,20 +632,27 @@ class KeyboardRepository @Inject constructor(
             isDirectMode = layout.isDirectMode,
             stableId = repairedStableId,
             isFlexiblePlacementLayout = layout.usesFlexiblePlacement(),
-            usageMode = layout.usageMode
+            usageMode = layout.usageMode,
+            romajiMapId = layout.romajiMapId
         )
 
         val parts = convertToDbModel(layout)
-        dao.updateFullKeyboardLayoutKeepingIdentity(
-            layout = updatedParent,
-            keys = parts.keys,
-            flicksMap = parts.flicksMap,
-            circularFlicksMap = parts.circularFlicksMap,
-            twoStepFlicksMap = parts.twoStepMap,
-            longPressFlicksMap = parts.longPressFlicksMap,
-            twoStepLongPressFlicksMap = parts.twoStepLongPressMap,
-            spacers = parts.spacers
-        )
+        inputModeMutex.withLock {
+            dao.updateFullKeyboardLayoutKeepingIdentity(
+                layout = updatedParent,
+                keys = parts.keys,
+                flicksMap = parts.flicksMap,
+                circularFlicksMap = parts.circularFlicksMap,
+                twoStepFlicksMap = parts.twoStepMap,
+                longPressFlicksMap = parts.longPressFlicksMap,
+                twoStepLongPressFlicksMap = parts.twoStepLongPressMap,
+                spacers = parts.spacers
+            )
+            inputModeRevisions[layoutId] = inputModeRevision(layoutId) + 1
+        }
+        if (updatedParent.usageMode == KeyboardLayoutUsageMode.Number) {
+            numberLayoutEdits.incrementAndGet()
+        }
         Timber.d(
             "updateExistingLayoutInternal: kept identity layoutId=%s stableId=%s",
             updatedParent.layoutId, updatedParent.stableId
@@ -520,6 +685,7 @@ class KeyboardRepository @Inject constructor(
     suspend fun deleteLayout(id: Long) {
         Timber.d("deleteLayout: id=%s", id)
         dao.deleteLayout(id)
+        inputModeRevisions.remove(id)
     }
 
     /**
@@ -533,6 +699,7 @@ class KeyboardRepository @Inject constructor(
     suspend fun deleteLayoutConfirmed(id: Long) {
         Timber.d("deleteLayoutConfirmed: id=%s", id)
         dao.deleteLayout(id)
+        inputModeRevisions.remove(id)
     }
 
     // -----------------------------
@@ -762,10 +929,16 @@ class KeyboardRepository @Inject constructor(
             if (finalLabel != null) uuid to finalLabel else null
         }.toMap()
 
+        // Mixed and cross-flick special keys can share labels (e.g. duplicate actions)
+        // or have an empty label even with valid flick mappings, so keep them keyed by keyId.
+        val keyIdBackedFlickKeyIds = dbLayout.keys
+            .filter { it.keyType == KeyType.MIXED_FLICK || it.keyType == KeyType.CROSS_FLICK }
+            .mapNotNull { it.keyId }
+            .toSet()
         val newFlickKeyMaps = dbLayout.flickKeyMaps
             .mapNotNull { (uuid, flickActions) ->
-                val finalLabel = uuidToFinalLabelMap[uuid]
-                if (finalLabel != null) finalLabel to flickActions else null
+                val lookupKey = if (uuid in keyIdBackedFlickKeyIds) uuid else uuidToFinalLabelMap[uuid]
+                lookupKey?.let { it to flickActions }
             }
             .toMap()
 
@@ -1061,7 +1234,8 @@ class KeyboardRepository @Inject constructor(
             columnUnitCount = columnUnitCount,
             rowUnitCount = rowUnitCount,
             isFlexiblePlacementLayout = dbLayout.layout.isFlexiblePlacementLayout,
-            usageMode = dbLayout.layout.usageMode
+            usageMode = dbLayout.layout.usageMode,
+            romajiMapId = dbLayout.layout.romajiMapId
         )
         return if (restoredLayout.usesFlexiblePlacement()) {
             restoredLayout.withCanonicalFlexibleBounds()

@@ -1092,29 +1092,64 @@
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/category_learning_dictionary_title">
-        <SwitchPreferenceCompat
-            android:defaultValue="true"
-            android:key="learn_dictionary_preference"
-            android:summaryOff="@string/learn_dictionary_summary_off"
-            android:summaryOn="@string/learn_dictionary_summary_on"
-            android:title="@string/learn_dictionary_title" />
+        <ListPreference
+            android:defaultValue="medium"
+            android:dialogTitle="@string/learn_dictionary_strength_title"
+            android:entries="@array/learn_dictionary_strength_entries"
+            android:entryValues="@array/learn_dictionary_strength_values"
+            android:key="learn_dictionary_strength_preference"
+            android:title="@string/learn_dictionary_strength_title" />
 
         <SwitchPreferenceCompat
-            android:dependency="learn_dictionary_preference"
             android:key="learn_first_candidate_dictionary_preference"
             android:title="@string/learn_dictionary_preference_title"
-            app:defaultValue="false"
+            app:defaultValue="true"
             app:summary="@string/learn_dictionary_preference_summary" />
 
         <SwitchPreferenceCompat
-            android:dependency="learn_dictionary_preference"
             android:key="learn_dictionary_allow_mixed_symbols_numbers_preference"
             android:title="@string/learn_dictionary_allow_mixed_symbols_numbers_title"
             app:defaultValue="true"
             app:summary="@string/learn_dictionary_allow_mixed_symbols_numbers_summary" />
 
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="learn_dictionary_symbol_preference"
+            android:title="@string/learn_dictionary_symbol_title"
+            app:summary="@string/learn_dictionary_symbol_summary" />
 
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:dependency="learn_dictionary_symbol_preference"
+            android:key="learn_dictionary_symbol_standalone_preference"
+            android:title="@string/learn_dictionary_symbol_standalone_title"
+            app:summary="@string/learn_dictionary_standalone_summary" />
 
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="learn_dictionary_emoji_preference"
+            android:title="@string/learn_dictionary_emoji_title"
+            app:summary="@string/learn_dictionary_emoji_summary" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:dependency="learn_dictionary_emoji_preference"
+            android:key="learn_dictionary_emoji_standalone_preference"
+            android:title="@string/learn_dictionary_emoji_standalone_title"
+            app:summary="@string/learn_dictionary_standalone_summary" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="learn_dictionary_emoticon_preference"
+            android:title="@string/learn_dictionary_emoticon_title"
+            app:summary="@string/learn_dictionary_emoticon_summary" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:dependency="learn_dictionary_emoticon_preference"
+            android:key="learn_dictionary_emoticon_standalone_preference"
+            android:title="@string/learn_dictionary_emoticon_standalone_title"
+            app:summary="@string/learn_dictionary_standalone_summary" />
 
     </PreferenceCategory>
 
@@ -1167,6 +1202,22 @@
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/settings_related_settings">
+        <Preference
+            android:key="setting_management_learn_dictionary"
+            android:title="@string/learn_dictionary_fragment_title"
+            android:summary="@string/setting_management_learn_dictionary_summary" />
+        <Preference
+            android:key="setting_management_user_dictionary"
+            android:title="@string/user_dictionary_title"
+            android:summary="@string/setting_management_user_dictionary_summary" />
+        <Preference
+            android:key="setting_management_user_template"
+            android:title="@string/user_template_fragment_title"
+            android:summary="@string/setting_management_user_template_summary" />
+        <Preference
+            android:key="setting_management_text_macro"
+            android:title="@string/text_macro_title"
+            android:summary="@string/text_macro_management_summary" />
         <Preference
             android:key="setting_route_canonical_settings_engine_dictionaries"
             android:title="@string/settings_engine_dictionaries_title"

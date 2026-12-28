@@ -373,6 +373,21 @@ class CandidateStripPresentationPolicyTest {
     }
 
     @Test
+    fun containerFitsNextWordsTogetherWithIndependentToolbar() {
+        // 500 body + 20 inset + 80 active strip + 36 toolbar. Empty strip is only 48.
+        assertEquals(636, resolveDockedCandidateContainerHeightPx(
+            500, 48, 80, 0, 36, 20, normalZeroQueryEnabled = true
+        ))
+        // A larger tab or empty strip must remain fully reserved.
+        assertEquals(660, resolveDockedCandidateContainerHeightPx(
+            500, 48, 80, 60, 36, 20, normalZeroQueryEnabled = true
+        ))
+        assertEquals(656, resolveDockedCandidateContainerHeightPx(
+            500, 100, 80, 0, 36, 20, normalZeroQueryEnabled = true
+        ))
+    }
+
+    @Test
     fun disabledOrIntegratedToolbarKeepsOnlyVisibleCandidateTabHeight() {
         for (state in listOf(baseState(shortcutToolbarVisible = false), baseState())) {
             for (candidatesShown in listOf(false, true)) {
@@ -410,6 +425,73 @@ class CandidateStripPresentationPolicyTest {
             assertEquals(100, resolveDockedCandidateInsetsTopPx(true, 100, visibleTop))
             assertEquals(visibleTop, resolveDockedCandidateInsetsTopPx(false, 100, visibleTop))
         }
+    }
+
+    @Test
+    fun voiceBarOnlyHidesStripWhenActiveWithoutCandidates() {
+        assertFalse(
+            shouldHideCandidateStripForVoiceBar(
+                voiceBarActive = false,
+                hasActiveVoiceBarCandidates = false,
+            )
+        )
+        assertFalse(
+            shouldHideCandidateStripForVoiceBar(
+                voiceBarActive = false,
+                hasActiveVoiceBarCandidates = true,
+            )
+        )
+        assertTrue(
+            shouldHideCandidateStripForVoiceBar(
+                voiceBarActive = true,
+                hasActiveVoiceBarCandidates = false,
+            )
+        )
+        assertFalse(
+            shouldHideCandidateStripForVoiceBar(
+                voiceBarActive = true,
+                hasActiveVoiceBarCandidates = true,
+            )
+        )
+    }
+
+    @Test
+    fun suggestionRecyclerViewVisibilityRespectsSymbolKeyboardAndVoiceBarWithoutDependingOnFullscreenState() {
+        assertTrue(
+            shouldShowSuggestionRecyclerView(
+                symbolKeyboardShown = false,
+                voiceBarActive = false,
+                hasActiveVoiceBarCandidates = false,
+            )
+        )
+        assertTrue(
+            shouldShowSuggestionRecyclerView(
+                symbolKeyboardShown = false,
+                voiceBarActive = true,
+                hasActiveVoiceBarCandidates = true,
+            )
+        )
+        assertFalse(
+            shouldShowSuggestionRecyclerView(
+                symbolKeyboardShown = false,
+                voiceBarActive = true,
+                hasActiveVoiceBarCandidates = false,
+            )
+        )
+        assertFalse(
+            shouldShowSuggestionRecyclerView(
+                symbolKeyboardShown = true,
+                voiceBarActive = false,
+                hasActiveVoiceBarCandidates = false,
+            )
+        )
+        assertFalse(
+            shouldShowSuggestionRecyclerView(
+                symbolKeyboardShown = true,
+                voiceBarActive = true,
+                hasActiveVoiceBarCandidates = true,
+            )
+        )
     }
 
     private fun baseState(

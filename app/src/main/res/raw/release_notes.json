@@ -1,0 +1,69 @@
+[
+  {
+    "versionName": "1.7.205",
+    "versionCode": 1008,
+    "date": "2026-12",
+    "headline": "What's new in v1.7.205",
+    "summary": "Fixed a mismatch between the top prediction and the text shown during live conversion.",
+    "items": [
+      {
+        "type": "fix",
+        "text": "When the top prediction completes a word you are still typing, the editor now shows that completion before you confirm it. Pressing Enter keeps the displayed text."
+      }
+    ]
+  },
+  {
+    "versionName": "1.7.204",
+    "versionCode": 1005,
+    "date": "2026-12",
+    "headline": "What's new in v1.7.204",
+    "summary": "This update fixes dropped characters during fast typing and improves Fit keyboards and phrase conversion.",
+    "items": [
+      {
+        "type": "fix",
+        "text": "Fixed missing characters when typing immediately after confirming a long passage or flicking rapidly on the 12-key keyboard."
+      },
+      {
+        "type": "improvement",
+        "text": "Fit now saves key positions for each screen layout and displays themes and flick guides more consistently."
+      },
+      {
+        "type": "improvement",
+        "text": "You can now try the left and right arrow controls for phrase conversion during setup and in Settings."
+      }
+    ]
+  },
+  {
+    "versionName": "1.7.203",
+    "versionCode": 1002,
+    "date": "2026-12",
+    "headline": "What's new in v1.7.203",
+    "summary": "Fit keyboards adapt key positions and touch targets to the way you type.",
+    "items": [
+      {
+        "type": "feature",
+        "text": "Choose Fit (12-Key) or Fit (QWERTY). You can also adjust key positions yourself."
+      },
+      {
+        "type": "feature",
+        "text": "Try five new typing presets during setup or in Settings, including “Romaji with numbers” and “Cursor keys”."
+      },
+      {
+        "type": "feature",
+        "text": "Open the toolbar menu to use a shortcut. Tap the pencil, then press and drag to add, remove or reorder shortcuts."
+      },
+      {
+        "type": "improvement",
+        "text": "Reduced flicker in the candidate bar while typing and after confirming part of a conversion."
+      },
+      {
+        "type": "fix",
+        "text": "Fixed input mode saving, long presses and flick guide text sizing on custom layouts."
+      },
+      {
+        "type": "fix",
+        "text": "Custom romaji layouts now handle a single “n” and mapped uppercase combinations more reliably. You can also choose the English word exactly as you typed it."
+      }
+    ]
+  }
+]

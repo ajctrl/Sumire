@@ -168,15 +168,20 @@ class IndependentKeyboardTouchTest {
     }
 
     @Test fun releasingAnotherKeyDoesNotCancelTheHeldFingerLongPress() {
+        val mainLooper = shadowOf(Looper.getMainLooper())
         listOf(Kind.TENKEY, Kind.GOJUON, Kind.QWERTY).forEach { kind ->
             val k = keyboard(kind)
             val a = pointer(3, k.keys[0]); val b = pointer(19, k.keys[1])
             send(k, MotionEvent.ACTION_DOWN, 0, a)
-            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            // Let Dispatchers.Main schedule the first finger's delay before measuring elapsed time.
+            mainLooper.idle()
+            mainLooper.idleFor(100, TimeUnit.MILLISECONDS)
             send(k, MotionEvent.ACTION_POINTER_DOWN, 1, a, b)
             send(k, MotionEvent.ACTION_POINTER_UP, 1, a, b)
-            shadowOf(Looper.getMainLooper()).idleFor(901, TimeUnit.MILLISECONDS)
-            assertEquals("$kind first timer still belongs to first finger", 1, k.longPresses.size)
+            assertTrue("$kind no premature long press", k.longPresses.isEmpty())
+            mainLooper.idleFor(901, TimeUnit.MILLISECONDS)
+            assertEquals("$kind first timer still belongs to first finger",
+                listOf(k.names[0]), k.longPresses.map { it.removePrefix("QWERTY") })
             assertTrue(k.keys[0].isPressed)
             send(k, MotionEvent.ACTION_CANCEL, 0, a)
         }
@@ -328,16 +333,34 @@ class IndependentKeyboardTouchTest {
         send(k, MotionEvent.ACTION_POINTER_DOWN, 1, a, b)
         @Suppress("UNCHECKED_CAST")
         val previews = field(k.view, "keyPreviewPopups") as Map<Int, PopupWindow>
-        val first = previews.getValue(3); val second = previews.getValue(19)
-        assertTrue(first.isShowing && second.isShowing)
+        val overlays = field(k.view, "keyPreviewOverlays") as Map<*, *>
+        fun visiblePreviews(): Map<Int, View> {
+            val views = previews.mapValues { (_, popup) ->
+                assertTrue(popup.isShowing)
+                popup.contentView
+            }.toMutableMap()
+            for ((pointer, overlay) in overlays) {
+                val view = field(requireNotNull(overlay), "view") as View
+                // An overlay's parent chain ends at the overlay container, not ViewRoot.
+                assertTrue(view.isAttachedToWindow)
+                assertEquals(View.VISIBLE, view.visibility)
+                assertTrue(view.width > 0 && view.height > 0)
+                assertNull(views.put(pointer as Int, view))
+            }
+            return views
+        }
+
+        val both = visiblePreviews()
+        assertEquals(setOf(3, 19), both.keys)
+        val first = both.getValue(3)
+        val second = both.getValue(19)
         assertNotSame(first, second)
         send(k, MotionEvent.ACTION_POINTER_UP, 1, a, b)
-        assertTrue(first.isShowing)
-        assertFalse(second.isShowing)
-        assertEquals(setOf(3), previews.keys)
+        assertEquals(mapOf(3 to first), visiblePreviews())
+        assertFalse(second.isAttachedToWindow)
         send(k, MotionEvent.ACTION_CANCEL, 0, a)
-        assertFalse(first.isShowing)
-        assertTrue(previews.isEmpty())
+        assertTrue(visiblePreviews().isEmpty())
+        assertFalse(first.isAttachedToWindow)
     }
 
     @Test fun customCupertinoGuidesRemainIndependentThroughEitherReleaseOrder() {

@@ -64,6 +64,9 @@
             android:id="@+id/action_navigation_setting_to_enableKeyboardFragment"
             app:destination="@id/enableKeyboardFragment" />
         <action
+            android:id="@+id/action_navigation_setting_to_usabilityOnboardingFragment"
+            app:destination="@id/usabilityOnboardingFragment" />
+        <action
             android:id="@+id/action_navigation_setting_to_shortcutSettingFragment"
             app:destination="@id/shortcutSettingFragment" />
         <action
@@ -129,6 +132,12 @@
         tools:layout="@layout/fragment_setting_main" />
 
     <fragment
+        android:id="@+id/releaseNotesFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.release_notes.ReleaseNotesFragment"
+        android:label="@string/release_notes_title"
+        tools:layout="@layout/fragment_release_notes" />
+
+    <fragment
         android:id="@+id/commonPreferenceFragment"
         android:name="com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.CommonPreferenceFragment"
         android:label="@string/category_common" />
@@ -178,6 +187,16 @@
         android:id="@+id/candidateConversionPreferenceFragment"
         android:name="com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.CandidateConversionPreferenceFragment"
         android:label="@string/setting_category_candidate_conversion_title" />
+
+    <fragment
+        android:id="@+id/optimizationPreferenceFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.OptimizationPreferenceFragment"
+        android:label="@string/setting_category_optimization_title" />
+
+    <fragment
+        android:id="@+id/nazunaPreferenceFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.NazunaPreferenceFragment"
+        android:label="@string/setting_category_nazuna_title" />
 
     <fragment
         android:id="@+id/conversionEnginePreferenceFragment"
@@ -490,6 +509,11 @@
         android:label="@string/welcome_title"
         tools:layout="@layout/fragment_enable_keyboard" />
     <fragment
+        android:id="@+id/usabilityOnboardingFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.onboarding.UsabilityOnboardingFragment"
+        android:label="@string/usability_onboarding_title"
+        tools:layout="@layout/fragment_usability_onboarding" />
+    <fragment
         android:id="@+id/shortcutSettingFragment"
         android:name="com.kazumaproject.markdownhelperkeyboard.short_cut.ui.ShortcutSettingFragment"
         android:label="@string/shortcutsettingfragment" />
@@ -676,4 +700,30 @@
     <fragment android:id="@+id/morseLayoutFragment"
         android:name="com.kazumaproject.markdownhelperkeyboard.morse.MorseLayoutFragment"
         android:label="@string/morse_key_layout_title" />
+    <fragment
+        android:id="@+id/fitTenkeyPreferenceFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.adaptive.FitTenkeyPreferenceFragment"
+        android:label="@string/fit_tenkey_title" />
+    <fragment
+        android:id="@+id/fitQwertyPreferenceFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.adaptive.FitQwertyPreferenceFragment"
+        android:label="@string/fit_qwerty_title" />
+    <fragment
+        android:id="@+id/fitCalibrationFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.adaptive.FitCalibrationFragment"
+        android:label="@string/fit_calibration_title">
+        <action
+            android:id="@+id/action_fitCalibrationFragment_to_fitLayoutEditorFragment"
+            app:destination="@id/fitLayoutEditorFragment"
+            app:popUpTo="@id/fitCalibrationFragment"
+            app:popUpToInclusive="true" />
+    </fragment>
+    <fragment
+        android:id="@+id/fitLayoutEditorFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.adaptive.FitLayoutEditorFragment"
+        android:label="@string/fit_editor_title" />
+    <fragment
+        android:id="@+id/fitHabitReportFragment"
+        android:name="com.kazumaproject.markdownhelperkeyboard.adaptive.FitHabitReportFragment"
+        android:label="@string/fit_report_title" />
 </navigation>

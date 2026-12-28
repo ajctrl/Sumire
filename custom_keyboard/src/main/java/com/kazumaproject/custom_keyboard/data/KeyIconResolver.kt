@@ -15,9 +15,26 @@ object KeyIconResolver {
     private val bitmapCache = object : LruCache<String, android.graphics.Bitmap>(32) {}
 
     fun hasIcon(keyData: KeyData): Boolean =
-        keyData.isSpecialKey &&
-                (keyData.icon?.isOverride() == true ||
-                        (keyData.drawableResId != null && !suppressesDoNothingDefaultContent(keyData)))
+        (keyData.keyType == KeyType.MIXED_FLICK || keyData.isSpecialKey) &&
+            (hasIconOverride(keyData) ||
+                (keyData.drawableResId != null && !suppressesDoNothingDefaultContent(keyData)))
+
+    fun withMixedFlickTapIcon(keyData: KeyData, layout: KeyboardLayout?): KeyData {
+        if (keyData.keyType != KeyType.MIXED_FLICK) return keyData
+        val tap = layout?.flickKeyMaps?.get(keyData.keyId ?: keyData.label)
+            ?.firstOrNull()?.get(FlickDirection.TAP)
+        val icon = (tap as? FlickAction.Action)?.icon?.takeIf {
+            it.type == KeyIconType.DRAWABLE_RESOURCE_NAME && KeyIconBuiltInDrawable.isAllowed(it.value)
+        }
+        val tapAction = when (tap) {
+            is FlickAction.Action -> tap.action
+            is FlickAction.Input -> null
+            null -> keyData.action
+        }
+        val defaultIcon = KeyActionMapper.iconResIdForAction(tapAction)
+            .takeIf { keyData.label.isEmpty() }
+        return keyData.copy(icon = icon ?: keyData.icon, drawableResId = defaultIcon)
+    }
 
     fun hasIconOverride(keyData: KeyData): Boolean =
         keyData.icon?.isOverride() == true

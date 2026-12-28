@@ -5,17 +5,24 @@ import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.ImageView
+import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.core.app.ApplicationProvider
 import com.kazumaproject.core.domain.state.InputMode
 import com.kazumaproject.core.domain.state.TenKeyQWERTYMode
+import com.kazumaproject.core.domain.state.TwoStateNumberReturnTarget
 import com.kazumaproject.custom_keyboard.data.KeyboardInputMode
 import com.kazumaproject.custom_keyboard.layout.KeyboardDefaultLayouts
 import com.kazumaproject.markdownhelperkeyboard.R
+import com.kazumaproject.markdownhelperkeyboard.converter.candidate.Candidate
 import com.kazumaproject.markdownhelperkeyboard.databinding.FloatingKeyboardLayoutBinding
+import com.kazumaproject.markdownhelperkeyboard.ime_service.CustomKeyboardShiftState
 import com.kazumaproject.markdownhelperkeyboard.ime_service.IMEService
 import com.kazumaproject.markdownhelperkeyboard.ime_service.adapters.SuggestionAdapter
+import com.kazumaproject.markdownhelperkeyboard.ime_service.input_behavior.ResolvedInputBehavior
 import com.kazumaproject.markdownhelperkeyboard.ime_service.state.KeyboardType
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.AppPreference
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +45,7 @@ class SplitKeyboardServiceSyncTest {
         Reflect.callInstanceMethod<Unit>(it, "attachBaseContext", ClassParameter.from(Context::class.java, context))
         AppPreference.init(context)
         it.appPreference = AppPreference
+        Reflect.setField(it, "runtimeInputSharedPreferences", PreferenceManager.getDefaultSharedPreferences(context))
     }).also {
         doReturn(EditorInfo().apply { inputType = 1; imeOptions = EditorInfo.IME_ACTION_SEARCH })
             .`when`(it).getCurrentInputEditorInfo()
@@ -99,6 +107,33 @@ class SplitKeyboardServiceSyncTest {
             }
         }
     }
+    @Test fun fitNumberLayoutsReturnToTheLanguageOfTheirOwnPane() {
+        Reflect.setField(service, "isKeyboardFloatingMode", true)
+        Reflect.setField(service, "tenkeyUseThreeStateKeyboard", false)
+        Reflect.setField(service, "tenkeySwitchNumberToQwertyNumberPreference", true)
+        for (slot in SplitSlot.entries) {
+            install(slot, TenKeyQWERTYMode.AdaptiveTenKey)
+            Reflect.setField(inputs.getValue(slot), "selection", SplitKeyboardSelection(KeyboardType.ADAPTIVE_TENKEY))
+        }
+        fun activate(slot: SplitSlot) {
+            Reflect.callInstanceMethod<Unit>(service, "activateSplitInput", ClassParameter.from(SplitSlot::class.java, slot))
+        }
+        fun returnTarget() = Reflect.getField<TwoStateNumberReturnTarget>(service, "tenkeyTwoStateQwertyNumberReturnTarget")
+
+        activate(SplitSlot.MAIN)
+        call("switchTenkeyTwoStateNumberToQwertyNumber")
+        assertEquals(TwoStateNumberReturnTarget.Japanese, returnTarget())
+        activate(SplitSlot.SUB)
+        Reflect.setField(service, "currentInputModeForSession", InputMode.ModeEnglish)
+        call("switchTenkeyTwoStateNumberToQwertyNumber")
+        assertEquals(TwoStateNumberReturnTarget.English, returnTarget())
+
+        activate(SplitSlot.MAIN)
+        assertEquals(TwoStateNumberReturnTarget.Japanese, returnTarget())
+        activate(SplitSlot.SUB)
+        assertEquals(TwoStateNumberReturnTarget.English, returnTarget())
+    }
+
     @Test fun serviceDispatchUpdatesAll36PairsWithoutChangingTheInputSource() {
         for (left in modes) for (right in modes) {
             install(SplitSlot.MAIN, left); install(SplitSlot.SUB, right)
@@ -118,6 +153,36 @@ class SplitKeyboardServiceSyncTest {
             }
         }
     }
+    @Test fun switchingBackToComposingClearsOnlyThePanesWithAutomaticShift() {
+        install(SplitSlot.MAIN, TenKeyQWERTYMode.Default)
+        install(SplitSlot.SUB, TenKeyQWERTYMode.Sumire)
+        select(SplitSlot.MAIN, TenKeyQWERTYMode.Default)
+        val main = inputs.getValue(SplitSlot.MAIN)
+        val sub = inputs.getValue(SplitSlot.SUB)
+        Reflect.setField(service, "currentInputModeForSession", InputMode.ModeEnglish)
+        Reflect.setField(main, "inputMode", InputMode.ModeEnglish)
+        Reflect.setField(sub, "inputMode", InputMode.ModeEnglish)
+        Reflect.setField(sub, "customMode", KeyboardInputMode.ENGLISH)
+        Reflect.setField(sub, "selection", SplitKeyboardSelection(KeyboardType.SUMIRE))
+        Reflect.setField(service, "tenkeyEnglishShiftModePreference", true)
+        Reflect.setField(service, "sumireEnglishShiftModePreference", false)
+        Reflect.setField(service, "tenkeyEnglishShiftState", CustomKeyboardShiftState.LOCKED)
+        Reflect.setField(main, "tenkeyEnglishShift", CustomKeyboardShiftState.LOCKED)
+        Reflect.setField(sub, "sumireEnglishShift", CustomKeyboardShiftState.ONE_SHOT)
+        fun sync(behavior: ResolvedInputBehavior) {
+            Reflect.setField(service, "currentInputBehavior", behavior)
+            Reflect.setField(service, "shortcutInputBehaviorOverride", behavior)
+            call("syncEnglish12KeyShiftLayoutsAfterBehaviorChange")
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        sync(ResolvedInputBehavior.DIRECT_COMMIT)
+        assertEquals(CustomKeyboardShiftState.ONE_SHOT, Reflect.getField(sub, "sumireEnglishShift"))
+        sync(ResolvedInputBehavior.COMPOSING_TEXT)
+        assertEquals(CustomKeyboardShiftState.OFF, Reflect.getField(sub, "sumireEnglishShift"))
+        assertEquals(CustomKeyboardShiftState.LOCKED, Reflect.getField(main, "tenkeyEnglishShift"))
+        assertEquals(CustomKeyboardShiftState.LOCKED, Reflect.getField(service, "tenkeyEnglishShiftState"))
+    }
+
     @Test fun queuedUpdateReadsLatestTextAndDefersThePaneUnderTheFinger() {
         install(SplitSlot.MAIN, TenKeyQWERTYMode.Default)
         install(SplitSlot.SUB, TenKeyQWERTYMode.TenKeyQWERTYRomaji)
@@ -164,6 +229,50 @@ class SplitKeyboardServiceSyncTest {
                     Reflect.getField<Any>(view, "currentMode"))
             }
         }
+    }
+
+    @Test fun changedCandidatesReturnBothScrolledPanesToTheFirstItem() {
+        val mode = TenKeyQWERTYMode.TenKeyQWERTYRomaji
+        val source = SuggestionAdapter().apply {
+            onListUpdated = { call("updateMainCandidateStripAfterListUpdated") }
+        }
+        Reflect.setField(service, "suggestionAdapter", source)
+        Reflect.setField(service, "isKeyboardFloatingMode", true)
+        Reflect.setField(service, "splitPresentationRefreshPosted", true)
+        val strips = bindings.mapValues { (slot, binding) ->
+            install(slot, mode)
+            binding.suggestionRecyclerView.apply {
+                (parent as ViewGroup).removeView(this)
+                layoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
+                adapter = Reflect.getField<SuggestionAdapter>(inputs.getValue(slot), "adapter")
+                itemAnimator = null
+            }
+        }
+        select(SplitSlot.MAIN, mode)
+        fun mirrorAndLayout() {
+            call("scheduleSplitCandidates")
+            shadowOf(Looper.getMainLooper()).idle()
+            strips.values.forEach {
+                it.measure(View.MeasureSpec.makeMeasureSpec(130, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(58, View.MeasureSpec.EXACTLY))
+                it.layout(0, 0, 130, 58)
+            }
+        }
+        fun candidates(length: Int, vararg labels: String) =
+            labels.map { Candidate(string = it, type = 1, length = length.toUByte(), score = 100) }
+
+        source.suggestions = candidates(1, "か", "化", "が", "家", "カ", "ｶ", "🉑", "🦟")
+        mirrorAndLayout()
+        strips.values.forEach { it.scrollBy(it.width, 0) }
+        mirrorAndLayout()
+        strips.values.forEach { assertNull(it.findViewHolderForAdapterPosition(0)) }
+
+        source.suggestions = candidates(2, "カバ", "かば", "樺", "蒲", "🦛", "ｶﾊﾞ", "加波", "河馬")
+        mirrorAndLayout()
+        strips.forEach { (slot, strip) ->
+            assertEquals(slot.name, strip.paddingLeft, strip.findViewHolderForAdapterPosition(0)?.itemView?.left)
+        }
+        assertEquals(SplitSlot.MAIN, Reflect.getField<SplitSlot>(service, "activeSplitSlot"))
     }
 
     @Test fun detachedCandidateSurfaceUsesSharedSourceAndRestoresItsOriginalParent() {
