@@ -48,6 +48,11 @@ class ActionsReviewTests(unittest.TestCase):
         self.second = self.commit("delete workflow")
         Path("application.kt").write_text("unrelated change")
         self.third = self.commit("app only")
+        self.git("tag", "-a", "v1.0.1", self.first, "-m", "annotated release")
+        self.git("tag", "v1.0.2", self.second)
+        self.git("tag", "v1.0.3", self.third)
+        self.upstream = str(root / "upstream.git")
+        self.git("clone", "--bare", ".", self.upstream)
         self.git("switch", "dev")
         self.workflow.write_text("fork policy\n")
         Path(actions.CHECKPOINT).write_text(json.dumps(self.state))
@@ -59,6 +64,7 @@ class ActionsReviewTests(unittest.TestCase):
         self.writes = []
         self.comments = {}
         for context in (patch.object(actions.sync, "api", side_effect=self.api),
+                        patch.object(actions, "UPSTREAM_URL", self.upstream),
                         patch.object(actions, "publish", side_effect=self.publish),
                         patch.dict(os.environ, OPENAI_API_KEY="", GITHUB_STEP_SUMMARY="")):
             context.start()
@@ -245,3 +251,81 @@ class ActionsReviewTests(unittest.TestCase):
         actions.review(self.state, "v1.0.3", self.third)
         self.assertEqual(len(self.pulls), 1)
         self.assertEqual(self.checkpoint()["commit"], self.second)
+
+    def test_moved_proposal_tag_is_checked_even_when_old_commit_is_local(self):
+        actions.review(self.state, "v1.0.2", self.second)
+        head = self.git("rev-parse", "origin/" + self.branch)
+        self.git("--git-dir", self.upstream, "tag", "-f", "v1.0.2", self.third)
+        self.assertEqual(self.git("rev-parse", "v1.0.2"), self.second)
+        self.assertEqual(actions.fetch_tag("v1.0.2"), self.third)
+        self.writes.clear()
+        for tag in ("v1.0.2", "v1.0.3"):
+            with self.subTest(tag=tag), patch.object(actions, "warn") as warning:
+                actions.review(self.state, tag, self.third)
+                warning.assert_called_once()
+                self.assertIn("本家タグ", warning.call_args.args[0])
+        self.assertFalse(self.writes)
+        self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
+
+    def test_ready_after_failed_comment_update_warns_without_writing(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        with patch.object(actions, "publish", side_effect=RuntimeError("PATCH failed")):
+            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
+                actions.review(self.state, "v1.0.2", self.second)
+        self.pulls[0]["draft"] = False
+        head = self.git("rev-parse", "origin/" + self.branch)
+        self.writes.clear()
+        summary = Path.cwd().parent / "summary.md"
+        with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)), \
+                patch.object(actions, "analysis") as analyze:
+            actions.review(self.state, "v1.0.3", self.third)
+            analyze.assert_not_called()
+        self.assertIn("PR #1", summary.read_text())
+        self.assertIn(self.second, summary.read_text())
+        self.assertIn(self.first, self.comments[1][0]["body"])
+        self.assertFalse(self.writes)
+        self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
+
+    def test_ready_checks_proposal_not_latest_release_and_detects_missing_report(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.pulls[0]["draft"] = False
+        self.writes.clear()
+        with patch.object(actions, "warn") as warning:
+            actions.review(self.state, "v1.0.2", self.second)
+            warning.assert_not_called()
+            self.comments[1].clear()
+            actions.review(self.state, "v1.0.2", self.second)
+            warning.assert_called_once()
+        self.assertFalse(self.writes)
+        self.assertEqual(self.checkpoint()["commit"], self.first)
+
+    def test_reopened_older_pr_takes_priority_over_newer_closed_pr(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.pulls[0]["state"] = "closed"
+        actions.review(self.state, "v1.0.2", self.second)
+        self.pulls[1]["state"] = "closed"
+        self.pulls[0]["state"] = "open"
+        self.git("switch", "upstream")
+        self.workflow.parent.mkdir(parents=True)
+        self.workflow.write_text("different release\n")
+        latest = self.commit("new workflow")
+        self.git("switch", "dev")
+        actions.review(self.state, "v1.0.4", latest)
+        self.assertEqual(len(self.pulls), 2)
+        self.assertEqual(self.checkpoint()["commit"], latest)
+        self.assertIn(latest, self.comments[1][0]["body"])
+        self.assertIn(self.second, self.comments[2][0]["body"])
+
+    def test_multiple_open_reviews_are_left_for_manual_resolution(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.pulls[0]["state"] = "closed"
+        actions.review(self.state, "v1.0.2", self.second)
+        self.pulls[0]["state"] = "open"
+        self.writes.clear()
+        with patch.object(actions, "warn") as warning:
+            actions.review(self.state, "v1.0.3", self.third)
+            warning.assert_called_once()
+            for number in ("#1", "#2"):
+                self.assertIn(number, warning.call_args.args[0])
+        self.assertFalse(self.writes)
+        self.assertEqual(self.checkpoint()["commit"], self.first)

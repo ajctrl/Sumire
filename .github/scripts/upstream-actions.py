@@ -19,6 +19,7 @@ REPO = "ajctrl/Sumire"
 BOT = "github-actions[bot]"
 MARKER = "<!-- sumire-actions-review:"
 REPORT = "<!-- sumire-actions-report:"
+UPSTREAM_URL = f"https://github.com/{sync.UPSTREAM}.git"
 
 
 def publish(endpoint, data, method="POST"):
@@ -97,14 +98,27 @@ def pages(endpoint):
         page += 1
 
 
-def latest_pull(prefix):
-    # Closed PRs remain discoverable even after the branch has been deleted.
+def warn(message):
+    print(f"::warning::{message}")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+            stream.write(f"## GitHub Actions の手動レビュー要確認\n\n{message}\n")
+
+
+def review_pulls(prefix):
+    # A reopened PR can be older than the most recently closed one.
+    active = []
+    last_closed = None
     for pull in pages("pulls?base=dev&state=all&sort=created&direction=desc"):
         if (re.fullmatch(re.escape(prefix) + r"(?:-after-[0-9]+)?", pull["head"]["ref"])
                 and (pull["head"]["repo"] or {}).get("full_name") == REPO):
             if pull["user"]["login"] != BOT:
                 raise RuntimeError("Unexpected Actions review PR owner")
-            return pull
+            if pull["state"] == "open":
+                active.append(pull)
+            elif last_closed is None:
+                last_closed = pull
+    return active, last_closed
 
 
 def bot_report(number):
@@ -145,17 +159,25 @@ def actions_diff(start, end):
     return sync.git("diff", "--no-ext-diff", "--no-renames", "--full-index", start, end, "--", ".github")
 
 
-def previous_proposal(parent, tag):
+def fetch_tag(tag):
+    sync.version(tag)
+    sync.git("fetch", "--no-tags", UPSTREAM_URL, f"refs/tags/{tag}")
+    return sync.git("rev-parse", "FETCH_HEAD^{commit}")
+
+
+def previous_proposal(parent, tag, upstream):
     state = json.loads(sync.git("show", f"{parent}:{CHECKPOINT}"))
-    if (state["repository"] != sync.UPSTREAM or not re.fullmatch("[0-9a-f]{40}", state["commit"])):
+    if (not isinstance(state, dict) or state.get("repository") != sync.UPSTREAM
+            or not isinstance(state.get("tag"), str)
+            or not re.fullmatch("[0-9a-f]{40}", str(state.get("commit")))):
         raise ValueError("Invalid proposed Actions checkpoint")
     if sync.version(state["tag"]) > sync.version(tag):
-        raise RuntimeError("Refusing to roll back an Actions review")
-    # Sibling releases may not contain the previously proposed commit.
-    if sync.run("git", "cat-file", "-e", state["commit"] + "^{commit}", check=False).returncode:
-        sync.git("fetch", "--no-tags", f"https://github.com/{sync.UPSTREAM}.git", f"refs/tags/{state['tag']}")
-        if sync.git("rev-parse", "FETCH_HEAD^{commit}") != state["commit"]:
-            raise ValueError("Proposed upstream tag moved")
+        raise ValueError("Refusing to roll back an Actions review")
+    # main() already resolved the latest remote tag. Re-fetch any older tag
+    # even if the proposed object still exists in the local history.
+    actual = upstream if state["tag"] == tag else fetch_tag(state["tag"])
+    if actual != state["commit"]:
+        raise ValueError("Proposed upstream tag moved")
     return state
 
 
@@ -165,7 +187,12 @@ def review(previous, tag, upstream):
     prefix = f"upstream-actions/{start[:12]}"
     diff = actions_diff(start, upstream)
     key = hashlib.sha256(diff.encode()).hexdigest()
-    pull = latest_pull(prefix)
+    active, closed = review_pulls(prefix)
+    if len(active) > 1:
+        numbers = ", ".join(f"#{p['number']}" for p in active)
+        warn(f"確認対象が同じPRが複数開いています。自動更新を保留しました（{numbers}）。")
+        return
+    pull = active[0] if active else closed
     comment = bot_report(pull["number"]) if pull else None
     branch = prefix
     if pull:
@@ -178,8 +205,6 @@ def review(previous, tag, upstream):
                 return
             branch = f"{prefix}-after-{pull['number']}"
             pull = comment = None
-        elif not pull["draft"]:
-            return
     if not diff and not pull:
         return
 
@@ -190,13 +215,25 @@ def review(previous, tag, upstream):
         sync.git("fetch", "--no-tags", "origin", ref)
         parent = sync.git("rev-parse", "FETCH_HEAD")
         paths = sync.git("diff", "--name-only", f"{base}...{parent}")
-        if paths != CHECKPOINT or (pull and not still_draft(pull, parent)):
-            print("::warning::Actions review branch has manual changes. Leaving it untouched.")
+        target = f"PR #{pull['number']}" if pull else branch
+        try:
+            proposed = previous_proposal(parent, tag, upstream)
+        except (ValueError, subprocess.CalledProcessError):
+            warn(f"{target} の確認記録と本家タグのコミットが一致しないか、照合できません。"
+                 f"マージ前に {CHECKPOINT} を確認してください。")
             return
-        proposed = previous_proposal(parent, tag)
+        proposed_diff = actions_diff(start, proposed["commit"])
+        if paths != CHECKPOINT or (pull and (not pull["draft"] or not still_draft(pull, parent))):
+            # Audit the actual proposal, not a potentially newer upstream release.
+            proposed_key = hashlib.sha256(proposed_diff.encode()).hexdigest()
+            marker = f"{REPORT}{proposed_key}:{proposed['tag']}:{proposed['commit']}:"
+            if not comment or not comment["body"].startswith(marker):
+                warn(f"{target} の専用コメントと確認記録が一致しません。マージ前に "
+                     f"{proposed['tag']}（{proposed['commit']}）の差分を確認してください。")
+            return
         # A push and a comment update can fail independently. Compare actual
         # upstream trees, never use the displayed report as the proposed state.
-        if actions_diff(start, proposed["commit"]) == diff:
+        if proposed_diff == diff:
             tag, upstream = proposed["tag"], proposed["commit"]
     elif pull:
         raise RuntimeError("Missing Actions review branch")
@@ -230,12 +267,10 @@ def main():
     tag = sync.release_tag(sync.api(f"repos/{sync.UPSTREAM}/releases/latest"), previous["tag"])
     if tag is None:
         return
-    for name in (previous["tag"], tag):
-        sync.git("fetch", "--no-tags", f"https://github.com/{sync.UPSTREAM}.git", f"refs/tags/{name}")
-        sha = sync.git("rev-parse", "FETCH_HEAD^{commit}")
-        if name == previous["tag"] and sha != previous["commit"]:
-            raise ValueError("Reviewed upstream tag moved")
-    review(previous, tag, sha)
+    if fetch_tag(previous["tag"]) != previous["commit"]:
+        warn(f"確認済みの本家タグ {previous['tag']} が移動しました。{CHECKPOINT} を確認してください。")
+        return
+    review(previous, tag, fetch_tag(tag))
 
 
 if __name__ == "__main__":

@@ -100,6 +100,7 @@ class GatewayTests(unittest.TestCase):
             source = Path(root) / "source"
             source.mkdir()
             (source / "Feature.kt").write_text("source context")
+            (source / "AGENTS.md").write_text("fixture project instructions")
             (source / ".codex").mkdir()
             (source / ".codex/config").write_text("private configuration")
             real_run = subprocess.run
@@ -129,6 +130,9 @@ class GatewayTests(unittest.TestCase):
                 self.assertNotIn("private-github-token", " ".join(command))
                 copy = kwargs["cwd"]
                 self.assertEqual((copy / "Feature.kt").read_text(), "source context")
+                self.assertEqual(command[command.index("-c") + 1], "project_doc_max_bytes=0")
+                self.assertEqual((copy / "AGENTS.md").read_text(), "fixture project instructions")
+                self.assertNotIn("fixture project instructions", kwargs["input"])
                 self.assertIn("git diff", kwargs["input"])
                 self.assertNotIn("private-github-token", (copy / ".git/config").read_text())
                 self.assertFalse((copy / ".git/config").stat().st_mode & 0o022)
