@@ -136,6 +136,7 @@ class RepairIntegrationTests(unittest.TestCase):
         description = json.loads(calls.call_args.args[0]["input"])
         self.assertEqual(description["conflicts"], [])
         self.assertEqual(description["whole_update"]["candidate"], self.head)
+        self.assertNotIn("diff", description["whole_update"])
         self.git("switch", "dev")
         self.git("branch", "-D", self.branch)
         with patch.dict(os.environ, OPENAI_BUDGET_FILE=str(self.root / "ledger")):

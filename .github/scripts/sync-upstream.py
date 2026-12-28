@@ -151,6 +151,11 @@ def prepare_conflicts(conflicts):
     return prepared
 
 
+def review_target(base):
+    # The final review and its cache key must identify the complete staged tree.
+    return f"Review all changes from review-base ({base}) to the staged tree {git('write-tree')}."
+
+
 def prepare(context):
     repo = os.environ["GITHUB_REPOSITORY"]
     if repo != "ajctrl/Sumire":
@@ -219,13 +224,11 @@ def prepare(context):
                 git("add", "--", VERSION_FILE)
             prepared = prepare_conflicts(conflicts)
             if prepared:
-                resolver = conflict_resolver.Resolver(task=task)
+                resolver = conflict_resolver.Resolver(task=task, revisions=(base, upstream))
                 if not resolver.enabled:
                     raise RuntimeError(f"Manual upstream merge required:\n{conflicts}")
                 overview = {"base": base, "upstream": upstream,
-                            "paths": git("diff", "--name-status", "HEAD", "--"),
-                            "statistics": git("diff", "--stat", "HEAD", "--"),
-                            "diff": git("diff", "--no-ext-diff", "HEAD", "--")}
+                            "summary": git("diff", "--shortstat", "HEAD", "--")}
                 changed = resolver.repair_update(prepared, overview=overview)
                 _, fork_code = release_versions.version_info(git("show", f"{base}:{VERSION_FILE}"))
                 name, upstream_code = release_versions.version_info(git("show", f"{upstream}:{VERSION_FILE}"))
@@ -236,7 +239,7 @@ def prepare(context):
                 raise conflict_resolver.policy.ReviewRequired("Update changes fork automation; manual review required")
             run("python3", ".github/scripts/check-fork-invariants.py")
             if resolver is not None:
-                resolver.assess_update(git("diff", "--no-ext-diff", "HEAD", "--"))
+                resolver.assess_update(review_target(base))
             STATE.write_text(json.dumps(next_state, indent=2) + "\n")
             git("add", "--", str(STATE))
             git("commit", "-m", f"Merge upstream {tag}", "-m",

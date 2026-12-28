@@ -153,8 +153,11 @@ class MergeTests(unittest.TestCase):
             self.invoke()
         self.assertTrue(complete.call_args.kwargs["editable"])
         description = json.loads(complete.call_args.args[0]["input"])
-        self.assertIn("app/build.gradle", description["whole_update"]["paths"])
-        self.assertIn("upstream prose", description["whole_update"]["diff"])
+        self.assertEqual(description["whole_update"]["base"], self.base)
+        self.assertEqual(description["whole_update"]["upstream"], self.target)
+        self.assertIn("summary", description["whole_update"])
+        self.assertNotIn("diff", description["whole_update"])
+        self.assertNotIn("upstream prose", complete.call_args.args[0]["input"])
         self.assertEqual(self.git("show", "HEAD:related.kt"), "related adjustment")
         for path in paths:
             self.assertEqual(path.read_text(), "combined prose\n")
@@ -290,7 +293,7 @@ class MergeTests(unittest.TestCase):
         client = Mock(enabled=True)
         def repair(conflicts, overview):
             self.assertEqual([path for path, _ in conflicts], ["docs/guide.md"])
-            self.assertNotIn(".github/", overview["diff"])
+            self.assertNotIn("diff", overview)
             Path("docs/guide.md").write_text("combined\n")
             return ["docs/guide.md"]
         client.repair_update.side_effect = repair

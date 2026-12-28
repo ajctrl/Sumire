@@ -36,19 +36,17 @@ class GatewayTests(unittest.TestCase):
         return {"id": "resp_test", "status": "completed", "output": [],
                 "usage": {"total_tokens": usage}}
 
-    def test_large_diffs_are_available_in_full_without_inlining_in_cli_prompt(self):
-        diff = "差分\n" * 10000
-        data = {"conflicts": ["ime.kt"], "whole_update": {"diff": diff, "paths": "ime.kt"}}
-        for path, value in (("direct-update", json.dumps(data)), ("complete update", diff)):
-            with tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                prompt = bridge.worker_prompt(root, {"instructions": "Inspect", "input": value}, path)
-                self.assertLess(len(prompt), 1000)
-                self.assertIn(".github/sumire-review-input/diff", prompt)
-                self.assertEqual((root / ".github/sumire-review-input/diff").read_text(), diff)
-                if path == "direct-update":
-                    self.assertIn("ime.kt", prompt)
-                    self.assertEqual((root / ".github/sumire-review-input/paths").read_text(), "ime.kt")
+    def test_large_validation_logs_are_available_without_inlining_in_cli_prompt(self):
+        failures = [{"job": "validate", "log": "失敗\n" * 10000}]
+        data = {"conflicts": [], "whole_update": {"failures": failures}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = {"instructions": "Inspect", "input": json.dumps(data)}
+            prompt = bridge.worker_prompt(root, payload, "direct-update")
+            self.assertLess(len(prompt), 1000)
+            file = ".github/sumire-review-input/failures.json"
+            self.assertIn(file, prompt)
+            self.assertEqual(json.loads((root / file).read_text()), failures)
 
     def test_every_codex_tool_round_is_counted_reserved_and_settled(self):
         payload = {"model": "other-model", "input": "tool result", "max_output_tokens": 999999,
@@ -96,20 +94,33 @@ class GatewayTests(unittest.TestCase):
             self.gateway.exchange({"input": "next tool round"})
         self.assertEqual(self.resolver.state.data["repairs"][key]["edits"], changed)
 
-    def test_worker_has_only_gateway_token_and_a_copy_without_git_or_project_config(self):
+    def test_worker_has_only_gateway_token_and_fresh_git_metadata(self):
         old = Path.cwd()
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / "source"
             source.mkdir()
             (source / "Feature.kt").write_text("source context")
-            for name in (".git", ".codex"):
-                (source / name).mkdir()
-                (source / name / "config").write_text("private configuration")
+            (source / ".codex").mkdir()
+            (source / ".codex/config").write_text("private configuration")
+            real_run = subprocess.run
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=source, text=True).strip()
+
+            git("init", "-q", "-b", "dev")
+            git("add", "Feature.kt")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.org",
+                "commit", "-m", "worker fixture")
+            git("config", "http.extraheader", "private-github-token")
+            head = git("rev-parse", "HEAD")
+            self.resolver.revisions = (head, head)
             worker = Mock(failure=None, token="gateway-only", server_port=12345)
             payload = {"instructions": "Review source", "input": "Feature.kt",
                        "text": {"format": {"schema": {"type": "object"}}}}
 
             def run(command, **kwargs):
+                if command[0] == "git":
+                    return real_run(command, **kwargs)
                 if command[:2] in (["sudo", "chown"], ["sudo", "rm"]):
                     return Mock(returncode=0)
                 self.assertEqual(command[:4], ["sudo", "-u", "sumire-codex", "env"])
@@ -118,7 +129,10 @@ class GatewayTests(unittest.TestCase):
                 self.assertNotIn("private-github-token", " ".join(command))
                 copy = kwargs["cwd"]
                 self.assertEqual((copy / "Feature.kt").read_text(), "source context")
-                self.assertFalse((copy / ".git").exists())
+                self.assertIn("git diff", kwargs["input"])
+                self.assertNotIn("private-github-token", (copy / ".git/config").read_text())
+                self.assertFalse((copy / ".git/config").stat().st_mode & 0o022)
+                self.assertEqual(git("-C", str(copy), "rev-parse", "review-base"), head)
                 self.assertFalse((copy / ".codex").exists())
                 self.assertIn("--sandbox", command)
                 self.assertIn("read-only", command)

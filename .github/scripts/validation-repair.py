@@ -173,7 +173,8 @@ def resume(sync, run_id, context):
     if depth >= MAX_REPAIRS:
         raise sync.conflict_resolver.policy.ReviewRequired(
             f"Validation still fails after {MAX_REPAIRS} repairs. Candidate: {head}. Logs: {url}")
-    resolver = sync.conflict_resolver.Resolver(task=f"{repo}:{base}:{upstream}:validation:{head}")
+    resolver = sync.conflict_resolver.Resolver(
+        task=f"{repo}:{base}:{upstream}:validation:{head}", revisions=(base, upstream))
     key = pending_key(base, head)
     resolver.state.remember(key, resolver.task, failed_run=str(run_id))
     sync.git("switch", "--detach", head)
@@ -181,8 +182,7 @@ def resume(sync, run_id, context):
         overview = {"base": base, "upstream": upstream, "candidate": head,
                     "repair_attempt": depth + 1, "validation_run": url,
                     "failures": evidence,
-                    "repair_history": sync.git("log", "--format=%h %s", f"{base}..{head}", "--first-parent"),
-                    "diff": sync.git("diff", "--no-ext-diff", base, head)}
+                    "summary": sync.git("diff", "--shortstat", base, head)}
         try:
             changed = resolver.repair_update([], overview=overview)
         except sync.conflict_resolver.BudgetPaused:
@@ -203,7 +203,7 @@ def resume(sync, run_id, context):
         if sync.git("write-tree") in previous_trees:
             raise sync.conflict_resolver.policy.ReviewRequired("Repair repeats a previous candidate tree")
         sync.run("python3", ".github/scripts/check-fork-invariants.py")
-        resolver.assess_update(sync.git("diff", "--no-ext-diff", base, "--"))
+        resolver.assess_update(sync.review_target(base))
         sync.git("config", "user.name", "github-actions[bot]")
         sync.git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
         sync.git("commit", "-m", f"Repair upstream {tag} validation (repair {depth + 1})", "-m",
