@@ -273,12 +273,12 @@ def main():
     if previous["repository"] != sync.UPSTREAM or not re.fullmatch("[0-9a-f]{40}", previous["commit"]):
         raise ValueError("Invalid Actions review checkpoint")
     tag = sync.release_tag(sync.api(f"repos/{sync.UPSTREAM}/releases/latest"), previous["tag"])
-    if tag is None:
-        return
+    # A published tag can move without a new release number.
     if fetch_tag(previous["tag"]) != previous["commit"]:
         warn(f"確認済みの本家タグ {previous['tag']} が移動しました。{CHECKPOINT} を確認してください。")
         return
-    review(previous, tag, fetch_tag(tag))
+    if tag is not None:
+        review(previous, tag, fetch_tag(tag))
 
 
 if __name__ == "__main__":

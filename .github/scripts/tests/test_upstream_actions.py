@@ -141,6 +141,24 @@ class ActionsReviewTests(unittest.TestCase):
         actions.review(self.state, "v1.0.1", self.start)
         self.assertFalse(self.pulls)
 
+    def test_latest_confirmed_tag_is_rechecked_without_starting_a_review(self):
+        tag = self.state["tag"]
+        release = dict(tag_name=tag, draft=False, prerelease=False)
+        self.git("--git-dir", self.upstream, "tag", tag, self.start)
+        with patch.dict(os.environ, GITHUB_REPOSITORY=actions.REPO, GITHUB_REF="refs/heads/dev"), \
+                patch.object(actions.sync, "api", return_value=release), \
+                patch.object(actions, "warn") as warning, patch.object(actions, "review") as review:
+            actions.main()
+            warning.assert_not_called()
+
+            self.git("--git-dir", self.upstream, "tag", "-f", tag, self.first)
+            actions.main()
+            warning.assert_called_once()
+            self.assertIn(tag, warning.call_args.args[0])
+            self.assertIn(actions.CHECKPOINT, warning.call_args.args[0])
+            review.assert_not_called()
+        self.assertEqual(json.loads(Path(actions.CHECKPOINT).read_text()), self.state)
+
     def test_manual_commits_and_ready_pr_are_not_overwritten(self):
         actions.review(self.state, "v1.0.1", self.first)
         self.pulls[0]["draft"] = False
