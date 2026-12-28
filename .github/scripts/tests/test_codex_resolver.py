@@ -36,6 +36,20 @@ class GatewayTests(unittest.TestCase):
         return {"id": "resp_test", "status": "completed", "output": [],
                 "usage": {"total_tokens": usage}}
 
+    def test_large_diffs_are_available_in_full_without_inlining_in_cli_prompt(self):
+        diff = "差分\n" * 10000
+        data = {"conflicts": ["ime.kt"], "whole_update": {"diff": diff, "paths": "ime.kt"}}
+        for path, value in (("direct-update", json.dumps(data)), ("complete update", diff)):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                prompt = bridge.worker_prompt(root, {"instructions": "Inspect", "input": value}, path)
+                self.assertLess(len(prompt), 1000)
+                self.assertIn(".github/sumire-review-input/diff", prompt)
+                self.assertEqual((root / ".github/sumire-review-input/diff").read_text(), diff)
+                if path == "direct-update":
+                    self.assertIn("ime.kt", prompt)
+                    self.assertEqual((root / ".github/sumire-review-input/paths").read_text(), "ime.kt")
+
     def test_every_codex_tool_round_is_counted_reserved_and_settled(self):
         payload = {"model": "other-model", "input": "tool result", "max_output_tokens": 999999,
                    "store": True, "reasoning": {"effort": "low"}}

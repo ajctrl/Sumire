@@ -218,7 +218,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
         self.assertEqual(self.git('status', '--porcelain'), '')
 
-    def test_changed_automation_requires_manual_review(self):
+    def test_new_automation_is_excluded_without_blocking_app_validation(self):
         os.chdir(self.root / "upstream")
         Path(".github/workflows").mkdir(parents=True)
         Path(".github/workflows/sync-upstream.yml").write_text("changed\n")
@@ -226,8 +226,12 @@ class MergeTests(unittest.TestCase):
         self.git("tag", "-f", "v1.7.129")
         os.chdir(self.root / "fork")
         self.invoke()
-        self.assertTrue(self.record_review.called)
-        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.record_review.assert_not_called()
+        self.assertFalse(Path(".github/workflows/sync-upstream.yml").exists())
+        self.assertEqual(self.git("diff", "--name-only", self.base, "HEAD", "--", ".github"),
+                         ".github/upstream.json")
+        self.assertEqual(Path("docs/guide.md").read_text(), "upstream update\n")
+        self.assertIn("full_validation=true", (self.root / "outputs").read_text())
 
     def test_api_resolves_allowed_documentation_and_retry_reuses_exact_candidate(self):
         Path("docs/guide.md").write_text("fork change\n")
@@ -270,20 +274,32 @@ class MergeTests(unittest.TestCase):
         self.assertFalse((self.root / "outputs").exists())
         self.assertEqual(self.git("ls-remote", "--heads", "origin", "refs/heads/upstream/*"), "")
 
-    def test_api_mode_stops_on_automation_changes_without_calling_model(self):
+    def test_automation_conflicts_are_not_passed_to_app_resolver(self):
         os.chdir(self.root / "upstream")
         Path(".github/workflows").mkdir(parents=True)
         Path(".github/workflows/android.yml").write_text("upstream release policy\n")
         self.commit("change release workflow")
         self.git("tag", "-f", "v1.7.129")
         os.chdir(self.root / "fork")
+        Path(".github/workflows").mkdir(parents=True)
+        workflow = Path(".github/workflows/android.yml")
+        workflow.write_text("fork release policy\n")
+        Path("docs/guide.md").write_text("fork change\n")
+        self.commit("local policy and app changes")
+        self.git("push", "origin", "dev")
         client = Mock(enabled=True)
-        client.state.data = {"repairs": {}}
+        def repair(conflicts, overview):
+            self.assertEqual([path for path, _ in conflicts], ["docs/guide.md"])
+            self.assertNotIn(".github/", overview["diff"])
+            Path("docs/guide.md").write_text("combined\n")
+            return ["docs/guide.md"]
+        client.repair_update.side_effect = repair
         with patch.object(sync.conflict_resolver, "Resolver", return_value=client):
             self.invoke()
-            self.assertTrue(self.record_review.called)
-        client.resolve.assert_not_called()
-        self.assertFalse(Path(".github/workflows/android.yml").exists())
+        client.repair_update.assert_called_once()
+        self.record_review.assert_not_called()
+        self.assertEqual(workflow.read_text(), "fork release policy\n")
+        self.assertEqual(Path("docs/guide.md").read_text(), "combined\n")
 
     def test_api_repairs_gradle_configuration_and_preserves_release_numbers(self):
         os.chdir(self.root / "upstream")

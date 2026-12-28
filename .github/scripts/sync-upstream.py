@@ -109,16 +109,26 @@ def merge_app_version(base, upstream, tag, previous_tag, explicit_base=None):
         merged.stdout, upstream_name, max(upstream_code, fork_code + 1))
 
 
+def application_tree(revision):
+    """Substitute the trusted subtree before Git can check out upstream automation."""
+    def entries(*args):
+        return subprocess.check_output(["git", "ls-tree", "-z", *args]).split(b"\0")[:-1]
+
+    root = [entry for entry in entries(revision) if entry.partition(b"\t")[2] != b".github"]
+    root.extend(entries("HEAD", "--", *PROTECTED))
+    return subprocess.check_output(["git", "mktree", "-z"],
+                                   input=b"".join(entry + b"\0" for entry in root)).decode().strip()
+
+
 def merge_upstream(upstream, explicit_base=None):
-    if explicit_base:
-        # Set up an abortable merge with the real upstream parent. Then merge
-        # its tree into the untouched index using the recorded release as base.
-        git("merge", "--no-ff", "--no-commit", "-s", "ours", upstream)
-        merged = run("git", "-c", "merge.conflictStyle=diff3", "merge-recursive",
-                     explicit_base, "--", "HEAD", upstream, check=False)
-    else:
-        merged = run("git", "-c", "merge.conflictStyle=diff3", "merge",
-                     "--no-ff", "--no-commit", upstream, check=False)
+    ancestor = explicit_base or git("merge-base", "HEAD", upstream)
+    # Keep the real parent for ancestry and retries. Merge the application trees
+    # with identical .github entries on all sides, including on sibling releases.
+    original = application_tree(ancestor)
+    target = application_tree(upstream)
+    git("merge", "--no-ff", "--no-commit", "-s", "ours", upstream)
+    merged = run("git", "-c", "merge.conflictStyle=diff3", "merge-recursive",
+                 original, "--", "HEAD", target, check=False)
     if merged.returncode not in (0, 1):
         merged.check_returncode()
     return merged, git("diff", "--name-only", "--diff-filter=U").splitlines()
@@ -198,7 +208,7 @@ def prepare(context):
             merged, conflicts = merge_upstream(upstream, explicit_base)
             if merged.returncode and not conflicts:
                 raise RuntimeError(f"Upstream merge failed: {merged.stderr}")
-            # Do not hide upstream policy changes by silently retaining ours.
+            # A separate draft tracks the original upstream .github diff.
             if any(p.startswith(".github/") for p in conflicts) or git("diff", "HEAD", "--", *PROTECTED):
                 raise conflict_resolver.policy.ReviewRequired("Update changes fork automation; manual review required")
             Path(VERSION_FILE).write_text(merged_gradle)
