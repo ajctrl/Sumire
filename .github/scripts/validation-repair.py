@@ -13,6 +13,7 @@ import subprocess
 import zipfile
 
 MAX_REPAIRS = 10
+REVALIDATE = object()
 TITLE = re.compile(r"Validate upstream ([1-9][0-9]*):([1-9][0-9]*)$")
 spec = importlib.util.spec_from_file_location("repair_plan", Path(__file__).with_name("sync-plan.py"))
 plans = importlib.util.module_from_spec(spec)
@@ -128,6 +129,7 @@ def pending_key(base, head):
 
 
 def resume(sync, run_id, context, *, latest_upstream=None):
+    """Handle a repair, or return REVALIDATE to the sync that verified the candidate."""
     repo = os.environ["GITHUB_REPOSITORY"]
     if repo != "ajctrl/Sumire":
         raise ValueError("Unexpected repository")
@@ -137,6 +139,10 @@ def resume(sync, run_id, context, *, latest_upstream=None):
     base = sync.git_value("rev-parse", "origin/dev")
     result = failure(repo, run_id)
     if result is None:
+        # A rerun can supersede the failure while a repair is paused. Only a
+        # normal sync has independently verified the current candidate history.
+        if latest_upstream is not None and base == context["base"]:
+            return REVALIDATE
         sync.output(changed="false", paused="true", base=base)
         print("No eligible failed validation; no repair, merge or publication started")
         return
@@ -177,7 +183,7 @@ def resume(sync, run_id, context, *, latest_upstream=None):
         task=f"{repo}:{base}:{upstream}:validation:{head}", revisions=(base, upstream))
     resolver.state.prune_app_repairs(repo, base, upstream, latest=upstream == latest_upstream, head=head)
     key = pending_key(base, head)
-    resolver.state.remember(key, resolver.task, failed_run=str(run_id))
+    resolver.state.remember(key, resolver.task, failed_run=str(run_id), pr=plan["pr"])
     sync.git("switch", "--detach", head)
     try:
         overview = {"base": base, "upstream": upstream, "candidate": head,

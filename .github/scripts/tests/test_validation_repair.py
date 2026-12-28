@@ -208,6 +208,81 @@ class RepairIntegrationTests(fixtures.MergeFixture):
         resume.assert_called_once()
         self.assertEqual(resume.call_args.args[1], "20")
 
+    def paused_candidate(self):
+        self.candidate()
+        self.resume(error=sync.conflict_resolver.BudgetPaused("daily allowance"))
+        self.git("switch", "dev")
+        self.git("branch", "-D", self.branch)  # Fresh checkout on the next run.
+        (self.root / "outputs").unlink()
+        self.pull.update(number=42, base={"ref": "dev", "sha": self.base})
+        env = patch.dict(os.environ, OPENAI_API_KEY="test-only", OPENAI_BUDGET_FILE=str(self.root / "ledger"))
+        env.start()
+        self.addCleanup(env.stop)
+        return repair.pending_key(self.base, self.head)
+
+    def test_cancelled_rerun_expires_pending_repair_and_revalidates_exact_candidate(self):
+        key = self.paused_candidate()
+        ledger = self.root / "ledger"
+        state = json.loads(ledger.read_text())
+        state.update(used_tokens=123, pending={"reservation": 456})
+        state["repairs"]["other"] = {"task": "another-task"}
+        ledger.write_text(json.dumps(state))
+        run = dict(status="completed", conclusion="cancelled", event="workflow_run",
+                   path=".github/workflows/sync-upstream.yml", head_branch="dev",
+                   repository={"full_name": "ajctrl/Sumire"}, head_repository={"full_name": "ajctrl/Sumire"})
+        with patch.object(repair, "api", return_value=run) as lookup, \
+                patch.object(sync.conflict_resolver.Resolver, "complete") as complete:
+            self.invoke([self.pull])
+            outputs = dict(line.split("=", 1) for line in (self.root / "outputs").read_text().splitlines())
+            self.assertEqual(outputs, dict(changed="true", paused="false", full_validation="true",
+                                           review_required="false", base=self.base, head=self.head, pr="42"))
+            self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
+            restored = json.loads(ledger.read_text())
+            self.assertNotIn(key, restored["repairs"])
+            self.assertEqual(restored["repairs"]["other"], {"task": "another-task"})
+            self.assertEqual(restored["used_tokens"], 123)
+            self.assertEqual(restored["pending"], state["pending"])
+            self.git("switch", "dev")
+            self.git("branch", "-D", self.branch)
+            self.invoke([self.pull])
+            lookup.assert_called_once_with("repos/ajctrl/Sumire/actions/runs/20")
+            complete.assert_not_called()
+
+    def test_ineligible_repair_does_not_revalidate_a_changed_or_missing_pr(self):
+        key = self.paused_candidate()
+        changed = dict(self.pull, head=dict(self.pull["head"], sha="c" * 40))
+        moved = dict(self.pull, base={"ref": "dev", "sha": "d" * 40})
+        with patch.object(repair, "failure", return_value=None):
+            for pulls in ([], [changed], [moved], [dict(self.pull, number=43)],
+                          [dict(self.pull, draft=True)], [dict(self.pull, state="closed")]):
+                with self.subTest(pulls=pulls):
+                    self.invoke(pulls)
+                    path = self.root / "outputs"
+                    outputs = path.read_text()
+                    path.unlink()
+                    self.assertIn("paused=true", outputs)
+                    self.assertNotIn("changed=true", outputs)
+                    self.assertIn(key, json.loads((self.root / "ledger").read_text())["repairs"])
+                    self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+
+    def test_legacy_pending_repair_can_revalidate_without_saved_pr_number(self):
+        key = self.paused_candidate()
+        ledger = self.root / "ledger"
+        state = json.loads(ledger.read_text())
+        del state["repairs"][key]["pr"]
+        ledger.write_text(json.dumps(state))
+        with patch.object(repair, "failure", return_value=None):
+            self.invoke([self.pull])
+        self.assertIn("full_validation=true", (self.root / "outputs").read_text())
+        self.assertNotIn(key, json.loads(ledger.read_text())["repairs"])
+
+    def test_direct_dispatch_without_eligible_failure_stays_paused(self):
+        with patch.dict(os.environ, SUMIRE_FAILED_VALIDATION_RUN="20"), \
+                patch.object(repair, "failure", return_value=None), patch.object(sync, "api") as api:
+            sync.main()
+        api.assert_not_called()
+        self.assertIn("paused=true", (self.root / "outputs").read_text())
+
     def test_no_progress_hands_off_instead_of_looping(self):
         self.candidate()
         self.resume()

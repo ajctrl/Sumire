@@ -216,6 +216,18 @@ def review_target(base):
     return f"Review all changes from review-base ({base}) to the staged tree {git_value('write-tree')}."
 
 
+def matches_pending_repair(pulls, pending, repo, base, branch, head):
+    if len(pulls) != 1:
+        return False
+    pull = pulls[0]
+    # Older checkpoints only recorded the run ID and the exact base/head pair.
+    return (pull["state"] == "open" and not pull["draft"]
+            and pending.get("pr", pull["number"]) == pull["number"]
+            and pull["base"]["ref"] == BASE and pull["base"]["sha"] == base
+            and (pull["head"]["repo"] or {}).get("full_name") == repo
+            and pull["head"]["ref"] == branch and pull["head"]["sha"] == head)
+
+
 def prepare(context):
     repo = os.environ["GITHUB_REPOSITORY"]
     if repo != "ajctrl/Sumire":
@@ -247,6 +259,8 @@ def prepare(context):
     resolver = None
     ancestor = release_merge_base(state["commit"], upstream, base)
     branch = f"upstream/{tag}-{base[:12]}"
+    pulls_url = f"repos/{repo}/pulls?state=all&base={BASE}&head={repo.split('/')[0]}:{branch}"
+    pulls = None
     next_state = {"repository": UPSTREAM, "tag": tag, "commit": upstream}
     existing = git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
     if existing:
@@ -258,13 +272,23 @@ def prepare(context):
         resolver = conflict_resolver.Resolver(task=task)
         pending = resolver.state.data["repairs"].get(validation_repair.pending_key(base, previous))
         if pending:
-            validation_repair.resume(SimpleNamespace(**globals()), pending["failed_run"], context,
-                                     latest_upstream=upstream)
-            return
+            outcome = validation_repair.resume(SimpleNamespace(**globals()), pending["failed_run"], context,
+                                               latest_upstream=upstream)
+            if outcome is not validation_repair.REVALIDATE:
+                return
+            pulls = api(pulls_url)
+            if not matches_pending_repair(pulls, pending, repo, base, branch, previous):
+                output(changed="false", paused="true", base=base)
+                print("Pending repair no longer matches an open update PR; revalidation paused")
+                return
         resolver.state.prune_app_repairs(repo, base, upstream, latest=True, head=previous)
         git("switch", "-c", branch, previous)
         run("python3", ".github/scripts/check-fork-invariants.py")
         head = previous
+        if pending:
+            resolver.state.finish(pending["task"])
+            resolver = None
+            print(f"::notice::Validation {pending['failed_run']} no longer needs repair; revalidating {head}")
     else:
         merged_gradle = merge_app_version(base, upstream, tag, state["tag"], ancestor)
         git("switch", "-c", branch)
@@ -328,7 +352,8 @@ def prepare(context):
         git("push", "origin", f"HEAD:refs/heads/{branch}")
     if resolver is not None:
         resolver.finish()
-    pulls = api(f"repos/{repo}/pulls?state=all&base={BASE}&head={repo.split('/')[0]}:{branch}")
+    if pulls is None:
+        pulls = api(pulls_url)
     if pulls:
         if len(pulls) != 1 or pulls[0]["state"] != "open":
             raise RuntimeError("Update PR was closed; review it before retrying")
