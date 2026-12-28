@@ -252,6 +252,68 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertEqual(len(self.pulls), 1)
         self.assertEqual(self.checkpoint()["commit"], self.second)
 
+    def test_reverted_merge_resumes_from_restored_dev_checkpoint_on_new_diff(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.git("merge", "--no-ff", "--no-edit", "origin/" + self.branch)
+        self.pulls[0].update(state="closed", merged_at="2026-01-01T00:00:00Z")
+        self.git("revert", "-m", "1", "--no-edit", "HEAD")
+        self.git("push", "origin", "dev")
+        restored = self.checkpoint("dev")
+        self.assertEqual(restored, self.state)
+        self.writes.clear()
+        actions.review(restored, "v1.0.1", self.first)
+        self.assertFalse(self.writes)
+        actions.review(restored, "v1.0.2", self.second)
+        self.assertEqual(len(self.pulls), 2)
+        branch = self.pulls[1]["head"]["ref"]
+        self.assertNotEqual(branch, self.branch)
+        self.assertEqual(self.git("rev-parse", f"origin/{branch}^"), self.git("rev-parse", "dev"))
+        self.assertEqual(self.checkpoint(branch)["commit"], self.second)
+        self.assertIn("-original", self.comments[2][0]["body"])
+        self.assertEqual(self.checkpoint("dev"), restored)
+
+    def test_merge_during_review_does_not_create_pr_from_stale_checkout(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.git("merge", "--no-ff", "--no-edit", "origin/" + self.branch)
+        self.git("push", "origin", "dev")
+        self.git("switch", "--detach", self.base)
+        self.pulls[0].update(state="closed", merged_at="2026-01-01T00:00:00Z")
+        self.writes.clear()
+        with patch.object(actions, "warn") as warning:
+            actions.review(self.state, "v1.0.2", self.second)
+            warning.assert_called_once()
+        self.assertFalse(self.writes)
+        self.assertFalse(self.git("ls-remote", "--heads", "origin", self.branch + "-after-*"))
+
+    def test_reclosed_older_pr_suppresses_its_diff_and_never_reuses_newer_branch(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.pulls[0].update(state="closed", closed_at="2026-01-01T00:00:00Z")
+        actions.review(self.state, "v1.0.2", self.second)
+        second_branch = self.pulls[1]["head"]["ref"]
+        self.pulls[1].update(state="closed", closed_at="2026-01-02T00:00:00Z")
+        self.pulls[0].update(state="open", closed_at=None)
+        self.git("switch", "upstream")
+        self.workflow.parent.mkdir(parents=True)
+        self.workflow.write_text("updated workflow\n")
+        updated = self.commit("updated while reopened")
+        self.workflow.write_text("another change\n")
+        latest = self.commit("next release")
+        self.git("switch", "dev")
+        actions.review(self.state, "v1.0.4", updated)
+        self.assertIn(updated, self.comments[1][0]["body"])
+        self.pulls[0].update(state="closed", closed_at="2026-01-03T00:00:00Z")
+        self.writes.clear()
+        with patch.object(actions, "analysis") as analyze:
+            actions.review(self.state, "v1.0.4", updated)
+            analyze.assert_not_called()
+        self.assertFalse(self.writes)
+        actions.review(self.state, "v1.0.5", latest)
+        self.assertEqual(len(self.pulls), 3)
+        branch = self.pulls[2]["head"]["ref"]
+        self.assertNotIn(branch, (self.branch, second_branch))
+        self.assertEqual(self.checkpoint(branch)["commit"], latest)
+        self.assertEqual(self.checkpoint(second_branch)["commit"], self.second)
+
     def test_moved_proposal_tag_is_checked_even_when_old_commit_is_local(self):
         actions.review(self.state, "v1.0.2", self.second)
         head = self.git("rev-parse", "origin/" + self.branch)

@@ -106,9 +106,8 @@ def warn(message):
 
 
 def review_pulls(prefix):
-    # A reopened PR can be older than the most recently closed one.
     active = []
-    last_closed = None
+    closed = []
     for pull in pages("pulls?base=dev&state=all&sort=created&direction=desc"):
         if (re.fullmatch(re.escape(prefix) + r"(?:-after-[0-9]+)?", pull["head"]["ref"])
                 and (pull["head"]["repo"] or {}).get("full_name") == REPO):
@@ -116,9 +115,9 @@ def review_pulls(prefix):
                 raise RuntimeError("Unexpected Actions review PR owner")
             if pull["state"] == "open":
                 active.append(pull)
-            elif last_closed is None:
-                last_closed = pull
-    return active, last_closed
+            else:
+                closed.append(pull)
+    return active, closed
 
 
 def bot_report(number):
@@ -192,7 +191,9 @@ def review(previous, tag, upstream):
         numbers = ", ".join(f"#{p['number']}" for p in active)
         warn(f"確認対象が同じPRが複数開いています。自動更新を保留しました（{numbers}）。")
         return
-    pull = active[0] if active else closed
+    # Reopening and closing an older PR makes its report the latest decision.
+    pull = active[0] if active else max(
+        closed, key=lambda p: (p.get("closed_at") or "", p["number"]), default=None)
     comment = bot_report(pull["number"]) if pull else None
     branch = prefix
     if pull:
@@ -201,9 +202,16 @@ def review(previous, tag, upstream):
             # Never reuse a closed branch or advance the reviewed boundary on close.
             same = (comment["body"].startswith(f"{REPORT}{key}:") if comment else
                     (pull["body"] or "").startswith(f"{MARKER}{key}:"))
-            if pull.get("merged_at") or same or not diff:
+            if same or not diff:
                 return
-            branch = f"{prefix}-after-{pull['number']}"
+            # A revert can restore this checkpoint. A merge during the run can
+            # also leave us looking at a stale checkout, so verify dev first.
+            current = sync.git("ls-remote", "--exit-code", "origin", "refs/heads/dev").split()[0]
+            if current != base:
+                warn("実行中に dev が更新されました。次回の同期で確認範囲を再判定します。")
+                return
+            # The last closed PR's suffix may already belong to a newer PR.
+            branch = f"{prefix}-after-{max(p['number'] for p in closed)}"
             pull = comment = None
     if not diff and not pull:
         return
