@@ -126,7 +126,7 @@ def pending_key(base, head):
     return f"validation:{base}:{head}"
 
 
-def resume(sync, run_id, context):
+def resume(sync, run_id, context, *, latest_upstream=None):
     repo = os.environ["GITHUB_REPOSITORY"]
     if repo != "ajctrl/Sumire":
         raise ValueError("Unexpected repository")
@@ -174,6 +174,7 @@ def resume(sync, run_id, context):
             f"Validation still fails after {MAX_REPAIRS} repairs. Candidate: {head}. Logs: {url}")
     resolver = sync.conflict_resolver.Resolver(
         task=f"{repo}:{base}:{upstream}:validation:{head}", revisions=(base, upstream))
+    resolver.state.prune_app_repairs(repo, base, upstream, latest=upstream == latest_upstream, head=head)
     key = pending_key(base, head)
     resolver.state.remember(key, resolver.task, failed_run=str(run_id))
     sync.git("switch", "--detach", head)

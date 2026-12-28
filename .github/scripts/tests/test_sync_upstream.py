@@ -148,6 +148,21 @@ class MergeTests(MergeFixture):
         self.base = self.git("rev-parse", "HEAD")
         return paths
 
+    def test_new_release_prunes_stale_edits_before_saving_current_repair(self):
+        paths = self.prepare_document_conflicts(2)
+        current_edits = {str(path): {"text": "merged\n", "executable": False} for path in paths}
+        answer = {"completed": True, "requires_review": False, "edits": current_edits}
+        with patch.dict(os.environ, OPENAI_API_KEY="test", OPENAI_BUDGET_FILE=str(self.root / "ledger")), \
+                patch.object(sync.conflict_resolver.Resolver, "complete", side_effect=[
+                    answer, sync.conflict_resolver.BudgetPaused("pause before review")]):
+            prior = sync.conflict_resolver.Resolver(task=f"ajctrl/Sumire:{self.base}:{self.initial}")
+            prior.state.remember("stale", prior.task, edits={"old": {"text": "old", "executable": False}})
+            self.invoke()
+            restored = sync.conflict_resolver.Resolver().state.data["repairs"]
+        self.assertNotIn("stale", restored)
+        self.assertEqual([record["edits"] for record in restored.values()], [current_edits])
+        self.assertIn("paused=true", (self.root / "outputs").read_text())
+
     def test_direct_codex_edit_resolves_many_files_and_related_code(self):
         paths = self.prepare_document_conflicts(9)
         changed = {str(path): {"text": "combined prose\n", "executable": False} for path in paths}

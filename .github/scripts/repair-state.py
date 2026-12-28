@@ -16,6 +16,7 @@ import zipfile
 TRUSTED_WORKFLOW = ".github/workflows/prepare-upstream-sync.yml"
 MAX_CHECKPOINT_BYTES = 16_000_000
 ARTIFACT = re.compile(r"sumire-repair-state-v1-(\d+)-(\d+)-[01]$")
+APP_TASK = re.compile(r"([^:]+):([0-9a-f]{40}):([0-9a-f]{40})(?::validation:([0-9a-f]{40}))?:[^:]+")
 
 
 class BudgetPaused(RuntimeError):
@@ -195,6 +196,24 @@ class RepairState:
     def entry(self, task, path, content):
         key = hashlib.sha256(json.dumps([task, path, content], ensure_ascii=False).encode()).hexdigest()
         return key, self.data["repairs"].get(key, {})
+
+    def prune_app_repairs(self, repo, base, upstream, *, latest, head=None):
+        """Drop superseded app work on the next save, keeping the shared budget intact."""
+        def keep(record):
+            match = APP_TASK.fullmatch(record.get("task", ""))
+            if not match:
+                return True  # Independent Actions analysis and unknown task formats.
+            saved_repo, saved_base, saved_upstream, saved_head = match.groups()
+            if saved_repo != repo:
+                return True
+            if saved_base != base:
+                return False
+            if saved_upstream != upstream:
+                # A delayed CI failure cannot tell which release is latest.
+                return not latest
+            return not head or not saved_head or saved_head == head
+
+        self.data["repairs"] = {k: v for k, v in self.data["repairs"].items() if keep(v)}
 
     def remember(self, key, task, **values):
         # Insertion order determines which investigation to retain first.

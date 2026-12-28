@@ -225,8 +225,10 @@ def prepare(context):
         resolver = conflict_resolver.Resolver(task=task)
         pending = resolver.state.data["repairs"].get(validation_repair.pending_key(base, previous))
         if pending:
-            validation_repair.resume(SimpleNamespace(**globals()), pending["failed_run"], context)
+            validation_repair.resume(SimpleNamespace(**globals()), pending["failed_run"], context,
+                                     latest_upstream=upstream)
             return
+        resolver.state.prune_app_repairs(repo, base, upstream, latest=True, head=previous)
         git("switch", "-c", branch, previous)
         run("python3", ".github/scripts/check-fork-invariants.py")
         head = previous
@@ -254,6 +256,7 @@ def prepare(context):
                 resolver = conflict_resolver.Resolver(task=task, revisions=(base, upstream))
                 if not resolver.enabled:
                     raise RuntimeError(f"Manual upstream merge required:\n{conflicts}")
+                resolver.state.prune_app_repairs(repo, base, upstream, latest=True)
                 overview = {"base": base, "upstream": upstream, "summary": diff_summary("HEAD")}
                 changed = resolver.repair_update(prepared, overview=overview)
                 _, fork_code = release_versions.version_info(git("show", f"{base}:{VERSION_FILE}"))
