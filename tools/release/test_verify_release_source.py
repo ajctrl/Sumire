@@ -50,23 +50,23 @@ class ReleaseSourceTest(unittest.TestCase):
                     release_source.verify_apk(self.apk(directory, metadata), RELEASED)
 
     def test_lightweight_tag_passes(self):
-        output = f'{RELEASED}\trefs/tags/v1.7.149\n'
+        output = f'{RELEASED}\trefs/tags/v1.7.149\n'.encode() + b'0' * 40 + b'\trefs/tags/\xff\n'
         with patch.object(release_source.subprocess, 'check_output', return_value=output), contextlib.redirect_stdout(io.StringIO()):
             release_source.verify_tag('v1.7.149', RELEASED)
 
     def test_annotated_tag_uses_peeled_commit(self):
-        output = f'{REBUILT}\trefs/tags/v1.7.149\n{RELEASED}\trefs/tags/v1.7.149^{{}}\n'
+        output = f'{REBUILT}\trefs/tags/v1.7.149\n{RELEASED}\trefs/tags/v1.7.149^{{}}\n'.encode()
         with patch.object(release_source.subprocess, 'check_output', return_value=output), contextlib.redirect_stdout(io.StringIO()):
             release_source.verify_tag('v1.7.149', RELEASED)
 
     def test_moved_tag_fails(self):
-        output = f'{REBUILT}\trefs/tags/v1.7.149\n'
+        output = f'{REBUILT}\trefs/tags/v1.7.149\n'.encode()
         with patch.object(release_source.subprocess, 'check_output', return_value=output):
             with self.assertRaisesRegex(ValueError, 'publish a new version/tag'):
                 release_source.verify_tag('v1.7.149', RELEASED)
 
     def test_missing_tag_fails(self):
-        with patch.object(release_source.subprocess, 'check_output', return_value=''):
+        with patch.object(release_source.subprocess, 'check_output', return_value=b''):
             with self.assertRaisesRegex(ValueError, 'publish a new version/tag'):
                 release_source.verify_tag('v1.7.149', RELEASED)
 

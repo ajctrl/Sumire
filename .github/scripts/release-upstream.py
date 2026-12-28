@@ -19,10 +19,11 @@ VERSION_PATTERN = r'[0-9]+\.[0-9]+\.[0-9]+(?:\.[1-9][0-9]*)?'
 
 
 def run(*args, **kwargs):
-    result = subprocess.run(args, text=True, capture_output=True, **kwargs)
+    result = subprocess.run(args, capture_output=True, **kwargs)
     if result.returncode:
-        raise RuntimeError(f'{args[0]} failed: {result.stderr}')
-    return result.stdout.strip()
+        detail = result.stderr.decode('utf-8', errors='backslashreplace')
+        raise RuntimeError(f'{args[0]} failed: {detail}')
+    return result.stdout
 
 
 def api(path, method='GET', data=None, missing_ok=False):
@@ -39,7 +40,8 @@ def api(path, method='GET', data=None, missing_ok=False):
 
 
 def git(*args):
-    return run('git', *args)
+    # Only version metadata and explicitly UTF-8 source files are read here.
+    return run('git', *args).decode('utf-8').strip()
 
 
 def version_info(gradle):
@@ -89,8 +91,8 @@ def assert_source(sha, tag):
 
 def plan(repo):
     sha = git('rev-parse', 'HEAD')
-    state = json.loads(Path('.github/upstream.json').read_text())
-    name, _ = version_info(Path('app/build.gradle').read_text())
+    state = json.loads(Path('.github/upstream.json').read_text(encoding='utf-8'))
+    name, _ = version_info(Path('app/build.gradle').read_text(encoding='utf-8'))
     tag = f'v{name}'
     assert_source(sha, tag)
     if os.environ.get('UPSTREAM_ONLY') == 'true' and tag != state['tag']:

@@ -32,18 +32,40 @@ validation_repair = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(validation_repair)
 
 
-def run(*args, check=True):
-    return subprocess.run(args, text=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, check=check)
+def run(*args, check=True, **kwargs):
+    # Even successful commands can print arbitrary path bytes on either stream.
+    return subprocess.run(args, capture_output=True, check=check, **kwargs)
 
 
-def git(*args):
-    return run("git", *args).stdout.strip()
+def git(*args, **kwargs):
+    """Return exact stdout. Decode only where the output format is known."""
+    return run("git", *args, **kwargs).stdout
+
+
+def git_value(*args, **kwargs):
+    """Read Git-generated ASCII metadata, such as commit and tree IDs."""
+    return git(*args, **kwargs).decode("ascii").strip()
+
+
+def utf8_text(data, source):
+    """Never repair text by guessing its encoding or inserting replacement characters."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise conflict_resolver.policy.ReviewRequired(f"Non-UTF-8 {source}") from error
+
+
+def git_file(revision, path):
+    return utf8_text(git("show", f"{revision}:{path}"), f"file: {revision}:{path}")
+
+
+def diagnostic(data):
+    return data.decode("utf-8", errors="backslashreplace") if data else ""
 
 
 def git_diff(*args):
     """Keep Git's exact bytes, including non-UTF-8 content and trailing whitespace."""
-    return subprocess.check_output(["git", "diff", "--no-ext-diff", "--no-textconv", *args])
+    return git("diff", "--no-ext-diff", "--no-textconv", *args)
 
 
 def diff_paths(*args):
@@ -52,7 +74,7 @@ def diff_paths(*args):
 
 
 def diff_summary(*revisions):
-    return git_diff("--shortstat", *revisions, "--").decode("utf-8", errors="replace").strip()
+    return diagnostic(git_diff("--shortstat", *revisions, "--")).strip()
 
 
 def review_patch(*revisions):
@@ -101,15 +123,15 @@ def release_merge_base(previous, upstream, base):
         raise conflict_resolver.policy.ReviewRequired("Upstream release is already in dev history")
     if included.returncode != 1:
         included.check_returncode()
-    return None if common.stdout.strip() == previous else previous
+    return None if common.stdout.strip() == previous.encode("ascii") else previous
 
 
 def merge_app_version(base, upstream, tag, previous_tag, explicit_base=None):
     """Merge real Gradle changes normally, handling only release numbers specially."""
-    ancestor = explicit_base or git("merge-base", base, upstream)
-    original = git("show", f"{ancestor}:{VERSION_FILE}")
-    ours = git("show", f"{base}:{VERSION_FILE}")
-    theirs = git("show", f"{upstream}:{VERSION_FILE}")
+    ancestor = explicit_base or git_value("merge-base", base, upstream)
+    original = git_file(ancestor, VERSION_FILE)
+    ours = git_file(base, VERSION_FILE)
+    theirs = git_file(upstream, VERSION_FILE)
     old_name, old_code = release_versions.version_info(original)
     fork_name, fork_code = release_versions.version_info(ours)
     upstream_name, upstream_code = release_versions.version_info(theirs)
@@ -122,29 +144,29 @@ def merge_app_version(base, upstream, tag, previous_tag, explicit_base=None):
     with tempfile.TemporaryDirectory() as directory:
         paths = [Path(directory) / name for name in ("ours", "base", "theirs")]
         for path, content in zip(paths, (ours, original, theirs)):
-            path.write_text(content + "\n")
+            path.write_bytes(content.encode("utf-8"))
         merged = run("git", "merge-file", "--diff3", "-L", "fork", "-L", "merge-base", "-L", "upstream", "-p", *map(str, paths), check=False)
-    if merged.returncode:
-        if 0 < merged.returncode < 128:
-            return merged.stdout
+    if not 0 <= merged.returncode < 128:
         raise RuntimeError("Manual upstream merge required: app/build.gradle has non-version conflicts")
+    content = utf8_text(merged.stdout, f"merge result: {VERSION_FILE}")
+    if merged.returncode:
+        return content
     return release_versions.replace_version_info(
-        merged.stdout, upstream_name, max(upstream_code, fork_code + 1))
+        content, upstream_name, max(upstream_code, fork_code + 1))
 
 
 def application_tree(revision):
     """Substitute the trusted subtree before Git can check out upstream automation."""
     def entries(*args):
-        return subprocess.check_output(["git", "ls-tree", "-z", *args]).split(b"\0")[:-1]
+        return git("ls-tree", "-z", *args).split(b"\0")[:-1]
 
     root = [entry for entry in entries(revision) if entry.partition(b"\t")[2] != b".github"]
     root.extend(entries("HEAD", "--", *PROTECTED))
-    return subprocess.check_output(["git", "mktree", "-z"],
-                                   input=b"".join(entry + b"\0" for entry in root)).decode().strip()
+    return git_value("mktree", "-z", input=b"".join(entry + b"\0" for entry in root))
 
 
 def merge_upstream(upstream, explicit_base=None):
-    ancestor = explicit_base or git("merge-base", "HEAD", upstream)
+    ancestor = explicit_base or git_value("merge-base", "HEAD", upstream)
     # Keep the real parent for ancestry and retries. Merge the application trees
     # with identical .github entries on all sides, including on sibling releases.
     original = application_tree(ancestor)
@@ -161,18 +183,19 @@ def prepare_conflicts(conflicts):
     """Classify ALL files before spending any tokens or applying any repair."""
     prepared = []
     for path in conflicts:
+        try:
+            conflict_resolver.edits.check_path_encoding(path)
+        except UnicodeError as error:
+            raise conflict_resolver.policy.ReviewRequired(str(error)) from error
         file = Path(path)
         stages = git("--literal-pathspecs", "ls-files", "--stage", "-z", "--", path)
-        modes = stages.split("\0")[:-1]
+        modes = [entry.partition(b"\t")[0].split() for entry in stages.split(b"\0") if entry]
         if (len(modes) not in (2, 3) or
-                {line.split()[2] for line in modes} not in ({"1", "2", "3"}, {"2", "3"}) or
-                any(line.split()[0] not in ("100644", "100755") for line in modes)
+                {line[2] for line in modes} not in ({b"1", b"2", b"3"}, {b"2", b"3"}) or
+                any(line[0] not in (b"100644", b"100755") for line in modes)
                 or not file.is_file() or file.is_symlink()):
             raise conflict_resolver.policy.ReviewRequired(f"Unsupported conflict type: {path}")
-        try:
-            content = file.read_text(encoding="utf-8")
-        except UnicodeDecodeError as error:
-            raise conflict_resolver.policy.ReviewRequired(f"Non-UTF-8 conflict: {path}") from error
+        content = utf8_text(file.read_bytes(), f"conflict: {path}")
         conflict_resolver.policy.check_conflict(path, content)
         prepared.append((path, content))
     return prepared
@@ -180,21 +203,21 @@ def prepare_conflicts(conflicts):
 
 def review_target(base):
     # The final review and its cache key must identify the complete staged tree.
-    return f"Review all changes from review-base ({base}) to the staged tree {git('write-tree')}."
+    return f"Review all changes from review-base ({base}) to the staged tree {git_value('write-tree')}."
 
 
 def prepare(context):
     repo = os.environ["GITHUB_REPOSITORY"]
     if repo != "ajctrl/Sumire":
         raise ValueError("This workflow is configured for ajctrl/Sumire")
-    state = json.loads(STATE.read_text())
+    state = json.loads(STATE.read_text(encoding="utf-8"))
     if state["repository"] != UPSTREAM:
         raise ValueError("Unexpected upstream repository")
-    if git("status", "--porcelain"):
+    if git("status", "--porcelain", "-z"):
         raise RuntimeError("The working tree must be clean")
     git("fetch", "--no-tags", "origin", BASE)
-    base = git("rev-parse", f"origin/{BASE}")
-    if git("rev-parse", "HEAD") != base:
+    base = git_value("rev-parse", f"origin/{BASE}")
+    if git_value("rev-parse", "HEAD") != base:
         raise RuntimeError("dev changed after checkout; rerun the workflow")
     tag = release_tag(api(f"repos/{UPSTREAM}/releases/latest"), state["tag"])
     if tag is None:
@@ -203,7 +226,7 @@ def prepare(context):
         return
     git("fetch", "--no-tags", f"https://github.com/{UPSTREAM}.git",
         f"refs/tags/{tag}")
-    upstream = git("rev-parse", "FETCH_HEAD^{commit}")
+    upstream = git_value("rev-parse", "FETCH_HEAD^{commit}")
     context.update(repo=repo, base=base, upstream=upstream, tag=tag)
     pending = upstream_review.find(repo, base, upstream)
     if pending:
@@ -220,7 +243,7 @@ def prepare(context):
         # Reuse the exact candidate: AI output can differ between requests.
         # Validate its parents, checkpoint and trusted automation before checkout.
         git("fetch", "--no-tags", "origin", f"refs/heads/{branch}")
-        previous = git("rev-parse", "FETCH_HEAD")
+        previous = git_value("rev-parse", "FETCH_HEAD")
         validation_repair.candidate_depth(SimpleNamespace(**globals()), base, upstream, previous, next_state)
         resolver = conflict_resolver.Resolver(task=task)
         pending = resolver.state.data["repairs"].get(validation_repair.pending_key(base, previous))
@@ -241,11 +264,11 @@ def prepare(context):
         try:
             merged, conflicts = merge_upstream(upstream, explicit_base)
             if merged.returncode and not conflicts:
-                raise RuntimeError(f"Upstream merge failed: {merged.stderr}")
+                raise RuntimeError(f"Upstream merge failed: {diagnostic(merged.stderr)}")
             # A separate draft tracks the original upstream .github diff.
             if any(p.startswith(".github/") for p in conflicts) or diff_paths("HEAD", "--", *PROTECTED):
                 raise conflict_resolver.policy.ReviewRequired("Update changes fork automation; manual review required")
-            Path(VERSION_FILE).write_text(merged_gradle)
+            Path(VERSION_FILE).write_bytes(merged_gradle.encode("utf-8"))
             conflicts = [p for p in conflicts if p != VERSION_FILE]
             if conflict_resolver.policy.HUNK.search(merged_gradle):
                 conflicts.append(VERSION_FILE)
@@ -259,10 +282,11 @@ def prepare(context):
                 resolver.state.prune_app_repairs(repo, base, upstream, latest=True)
                 overview = {"base": base, "upstream": upstream, "summary": diff_summary("HEAD")}
                 changed = resolver.repair_update(prepared, overview=overview)
-                _, fork_code = release_versions.version_info(git("show", f"{base}:{VERSION_FILE}"))
-                name, upstream_code = release_versions.version_info(git("show", f"{upstream}:{VERSION_FILE}"))
-                Path(VERSION_FILE).write_text(release_versions.replace_version_info(
-                    Path(VERSION_FILE).read_text(), name, max(upstream_code, fork_code + 1)))
+                _, fork_code = release_versions.version_info(git_file(base, VERSION_FILE))
+                name, upstream_code = release_versions.version_info(git_file(upstream, VERSION_FILE))
+                gradle = utf8_text(Path(VERSION_FILE).read_bytes(), f"file: {VERSION_FILE}")
+                updated = release_versions.replace_version_info(gradle, name, max(upstream_code, fork_code + 1))
+                Path(VERSION_FILE).write_bytes(updated.encode("utf-8"))
                 git("--literal-pathspecs", "add", "--all", "--", *changed, VERSION_FILE)
             if diff_paths("HEAD", "--", *PROTECTED):
                 raise conflict_resolver.policy.ReviewRequired("Update changes fork automation; manual review required")
@@ -272,7 +296,7 @@ def prepare(context):
             STATE.write_text(json.dumps(next_state, indent=2) + "\n")
             git("add", "--", str(STATE))
             git("commit", "-m", f"Merge upstream {tag}", "-m",
-                f"Sumire-Sync-Tree: {git('write-tree')}\n"
+                f"Sumire-Sync-Tree: {git_value('write-tree')}\n"
                 f"Sumire-Conflict-Policy: {conflict_resolver.policy.VERSION}")
         except conflict_resolver.BudgetPaused as error:
             if run("git", "rev-parse", "--verify", "MERGE_HEAD", check=False).returncode == 0:
@@ -291,7 +315,7 @@ def prepare(context):
             if run("git", "rev-parse", "--verify", "MERGE_HEAD", check=False).returncode == 0:
                 git("merge", "--abort")
             raise
-        head = git("rev-parse", "HEAD")
+        head = git_value("rev-parse", "HEAD")
         git("push", "origin", f"HEAD:refs/heads/{branch}")
     if resolver is not None:
         resolver.finish()
@@ -350,4 +374,4 @@ if __name__ == "__main__":
     try:
         main()
     except subprocess.CalledProcessError as error:
-        raise SystemExit(f"Command failed: {error.cmd}\n{error.stderr}") from error
+        raise SystemExit(f"Command failed: {error.cmd}\n{diagnostic(error.stderr)}") from error

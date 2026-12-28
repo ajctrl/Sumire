@@ -42,7 +42,7 @@ class ReviewBranch(NamedTuple):
 
 def publish(endpoint, data, method="POST"):
     result = subprocess.run(["gh", "api", f"repos/{REPO}/{endpoint}", "--method", method,
-                             "--input", "-"], input=json.dumps(data), text=True,
+                             "--input", "-"], input=json.dumps(data).encode("utf-8"),
                             capture_output=True, check=True)
     return json.loads(result.stdout)
 
@@ -56,15 +56,13 @@ def checkpoint_commit(parent, tag, upstream):
                    GIT_AUTHOR_NAME=BOT, GIT_COMMITTER_NAME=BOT,
                    GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_EMAIL=email)
 
-        def git(*args, data=None):
-            return subprocess.run(["git", *args], input=data, env=env, text=True,
-                                  capture_output=True, check=True).stdout.strip()
-
-        git("read-tree", parent)
-        blob = git("hash-object", "-w", "--stdin", data=json.dumps(state, indent=2) + "\n")
-        git("update-index", "--cacheinfo", "100644", blob, CHECKPOINT)
-        return git("commit-tree", git("write-tree"), "-p", parent,
-                   "-m", f"Propose upstream Actions review through {tag}")
+        sync.git("read-tree", parent, env=env)
+        data = (json.dumps(state, indent=2) + "\n").encode("utf-8")
+        blob = sync.git_value("hash-object", "-w", "--stdin", input=data, env=env)
+        sync.git("update-index", "--cacheinfo", "100644", blob, CHECKPOINT, env=env)
+        tree = sync.git_value("write-tree", env=env)
+        return sync.git_value("commit-tree", tree, "-p", parent,
+                              "-m", f"Propose upstream Actions review through {tag}", env=env)
 
 
 def analysis(start, upstream, key):
@@ -90,7 +88,7 @@ def analysis(start, upstream, key):
 def automation_key():
     # Each directory entry includes its entire subtree ID. An app sync only
     # advances upstream.json, which does not affect the automation under review.
-    entries = subprocess.check_output(["git", "ls-tree", "-z", "HEAD:.github"])
+    entries = sync.git("ls-tree", "-z", "HEAD:.github")
     relevant = (entry for entry in entries.split(b"\0")
                 if entry.partition(b"\t")[2] != sync.STATE.name.encode())
     return hashlib.sha256(b"\0".join(relevant)).hexdigest()
@@ -205,11 +203,11 @@ def actions_diff(start, end):
 def fetch_tag(tag):
     sync.version(tag)
     sync.git("fetch", "--no-tags", UPSTREAM_URL, f"refs/tags/{tag}")
-    return sync.git("rev-parse", "FETCH_HEAD^{commit}")
+    return sync.git_value("rev-parse", "FETCH_HEAD^{commit}")
 
 
 def previous_proposal(parent, start, latest):
-    state = json.loads(sync.git("show", f"{parent}:{CHECKPOINT}"))
+    state = json.loads(sync.git("show", f"{parent}:{CHECKPOINT}").decode("utf-8"))
     if (not isinstance(state, dict) or state.get("repository") != sync.UPSTREAM
             or not isinstance(state.get("tag"), str)
             or not re.fullmatch("[0-9a-f]{40}", str(state.get("commit")))):
@@ -237,7 +235,7 @@ def closed_review_matches(pull, start, latest):
         raise ValueError("Invalid closed PR head")
     if sync.run("git", "cat-file", "-e", head, check=False).returncode:
         sync.git("fetch", "--no-tags", "origin", f"refs/pull/{pull['number']}/head")
-        if sync.git("rev-parse", "FETCH_HEAD") != head:
+        if sync.git_value("rev-parse", "FETCH_HEAD") != head:
             raise ValueError("Closed PR head changed")
     return previous_proposal(head, start, latest).diff == latest.diff
 
@@ -268,7 +266,7 @@ def select_branch(base, start, latest):
         return
     # A revert can restore this checkpoint. A merge during the run can
     # also leave us looking at a stale checkout, so verify dev first.
-    current = sync.git("ls-remote", "--exit-code", "origin", "refs/heads/dev").split()[0]
+    current = sync.git_value("ls-remote", "--exit-code", "origin", "refs/heads/dev").split()[0]
     if current != base:
         warn("実行中に dev が更新されました。次回の同期で確認範囲を再判定します。")
         return
@@ -282,7 +280,7 @@ def prepare_branch(base, start, branch, latest):
     parent = base
     if sync.git("ls-remote", "--heads", "origin", ref):
         sync.git("fetch", "--no-tags", "origin", ref)
-        parent = sync.git("rev-parse", "FETCH_HEAD")
+        parent = sync.git_value("rev-parse", "FETCH_HEAD")
         paths = sync.diff_paths(f"{base}...{parent}")
         pull = branch.pull
         target = f"PR #{pull['number']}" if pull else branch.name
@@ -321,7 +319,7 @@ def open_draft(branch, previous_tag, key):
 
 
 def review(previous, tag, upstream):
-    base = sync.git("rev-parse", "HEAD")
+    base = sync.git_value("rev-parse", "HEAD")
     start = previous["commit"]
     latest = Proposal(tag, upstream, actions_diff(start, upstream))
     branch = select_branch(base, start, latest)
@@ -342,7 +340,7 @@ def review(previous, tag, upstream):
 def main():
     if os.environ["GITHUB_REPOSITORY"] != REPO or os.environ["GITHUB_REF"] != "refs/heads/dev":
         raise RuntimeError("Actions review must run on ajctrl/Sumire dev")
-    previous = json.loads(Path(CHECKPOINT).read_text())
+    previous = json.loads(Path(CHECKPOINT).read_text(encoding="utf-8"))
     if previous["repository"] != sync.UPSTREAM or not re.fullmatch("[0-9a-f]{40}", previous["commit"]):
         raise ValueError("Invalid Actions review checkpoint")
     tag = sync.release_tag(sync.api(f"repos/{sync.UPSTREAM}/releases/latest"), previous["tag"])

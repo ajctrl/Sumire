@@ -219,6 +219,20 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(self.resolver.complete(self.payload, "complete update"),
                                  {"requires_review": False})
 
+    def test_undecodable_worker_changes_stop_before_checkpoint_or_transfer(self):
+        with worker_source() as source:
+            worker = Mock(editable=True, workspace=source, before=bridge.edits.inventory(source))
+            self.gateway.progress_key = "test-edit"
+            for name, data in [(os.fsdecode(b"file-\xff"), b"new"), ("new.kt", b"\xff")]:
+                with self.subTest(name=name):
+                    path = source / name
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(bridge.policy.ReviewRequired, "Non-UTF-8") as review:
+                        self.resolver._worker_result(worker, self.gateway, 0)
+                    str(review.exception).encode("utf-8")
+                    self.assertNotIn("test-edit", self.resolver.state.data["repairs"])
+                    path.unlink()
+
     def test_paused_worker_keeps_restored_edits_and_the_latest_transcript(self):
         key, _ = self.resolver._session("direct-update", self.payload)
         restored = {"Feature.kt": {"text": "saved edit", "executable": False}}

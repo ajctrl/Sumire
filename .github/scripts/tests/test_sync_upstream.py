@@ -94,10 +94,10 @@ class MergeFixture(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-m", message)
 
-    def add_upstream_shift_jis(self):
+    def add_upstream_shift_jis(self, path="docs/notes.txt"):
         content = "日本語の資料  \r\n".encode("shift_jis")
         os.chdir(self.root / "upstream")
-        Path("docs/notes.txt").write_bytes(content)
+        Path(path).write_bytes(content)
         self.commit("add Shift_JIS documentation")
         self.git("tag", "-f", "v1.7.129")
         self.target = self.git("rev-parse", "HEAD")
@@ -188,7 +188,7 @@ class MergeTests(MergeFixture):
             self.assertEqual(path.read_text(), "combined prose\n")
 
     def test_japanese_conflict_names_reach_codex_and_are_staged_literally(self):
-        paths = ["docs/Sumire-Sync連携仕様書.md", "docs/仕様 [確認]\t用.md"]
+        paths = ["docs/Sumire-Sync連携仕様書.md", "docs/仕様 [確認]\t用.md", "docs/改行\r\nを含む名前.md"]
         os.chdir(self.root / "upstream")
         for path in paths:
             Path(path).write_text("upstream\n")
@@ -538,6 +538,69 @@ class MergeTests(MergeFixture):
         self.assertIn(content, evidence)
         self.assertEqual(path.read_bytes(), original)
         self.assertFalse(Path(".git/MERGE_HEAD").exists())
+
+    def test_non_utf8_filename_and_content_survive_clean_merge_and_reuse(self):
+        name = "docs/新規資料.txt".encode("cp932")
+        path = os.fsdecode(name)
+        content = self.add_upstream_shift_jis(path)
+        self.git("config", "core.quotePath", "false")
+        self.invoke()
+        head = self.git("rev-parse", "HEAD")
+        branch = self.git("branch", "--show-current")
+        self.assertIn(path, sync.diff_paths(self.base, head))
+        self.assertIn(name, subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0"))
+        self.assertEqual(Path(path).read_bytes(), content)
+        self.git("switch", "dev")
+        self.git("branch", "-D", branch)
+        self.invoke([{"number": 42, "state": "open"}])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(Path(path).read_bytes(), content)
+        self.record_review.assert_not_called()
+
+    def test_non_utf8_conflict_name_hands_off_with_safe_reason_and_exact_patch(self):
+        name = "docs/新規資料.txt".encode("cp932")
+        path = Path(os.fsdecode(name))
+        os.chdir(self.root / "upstream")
+        path.write_bytes(b"upstream\n")
+        self.commit("upstream file")
+        self.git("tag", "-f", "v1.7.129")
+        os.chdir(self.root / "fork")
+        path.write_bytes(b"fork\n")
+        self.commit("fork file")
+        self.git("push", "origin", "dev")
+        self.git("config", "core.quotePath", "false")
+        with patch.object(sync.conflict_resolver, "Resolver") as resolver:
+            self.invoke()
+            resolver.assert_not_called()
+        reason, evidence = self.record_review.call_args.args[4:]
+        self.assertIn("Non-UTF-8", reason)
+        self.assertIn(repr(name), reason)
+        self.assertIn(name, evidence)
+        sync.upstream_review.evidence({"html_url": "pr"}, self.base, self.target, reason, evidence)
+        report = self.root / "runner-temp/upstream-review"
+        self.assertIn(reason, (report / "report.md").read_text(encoding="utf-8"))
+        self.assertEqual((report / "candidate.patch").read_bytes(), evidence)
+        self.assertEqual(path.read_bytes(), b"fork\n")
+        self.assertFalse(Path(".git/MERGE_HEAD").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
+
+    def test_non_utf8_gradle_is_handed_off_before_rewriting_versions(self):
+        path = Path(sync.VERSION_FILE)
+        original = path.read_bytes()
+        os.chdir(self.root / "upstream")
+        path.write_bytes(path.read_bytes() + "// 説明\n".encode("cp932"))
+        self.commit("legacy Gradle encoding")
+        self.git("tag", "-f", "v1.7.129")
+        os.chdir(self.root / "fork")
+        with patch.object(sync.conflict_resolver, "Resolver") as resolver:
+            self.invoke()
+            resolver.assert_not_called()
+        self.assertIn("Non-UTF-8", self.record_review.call_args.args[4])
+        self.assertIn(sync.VERSION_FILE, self.record_review.call_args.args[4])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("review_required=true", (self.root / "outputs").read_text())
 
     def test_optional_patch_failure_does_not_block_review_or_merge_cleanup(self):
         Path("docs/guide.md").unlink()

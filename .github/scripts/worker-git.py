@@ -15,7 +15,7 @@ def export(workspace, home, base, upstream):
         return subprocess.run(["git", *args], input=data, cwd=cwd, env=env, check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
-    head = git("rev-parse", "HEAD").decode().strip()
+    head = git("rev-parse", "HEAD").decode("ascii").strip()
     refs = {"HEAD": head, "refs/heads/review-base": base, "refs/heads/upstream-release": upstream}
     for sha in refs.values():
         if not re.fullmatch("[0-9a-f]{40}", sha) or git("cat-file", "-t", sha) != b"commit\n":

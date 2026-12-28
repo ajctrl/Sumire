@@ -7,8 +7,8 @@ import re
 # Persisted in update commits and repair checkpoints.
 VERSION = "codex-validation-ten-repairs-v6"
 HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)"
-                  r"^=======\n(.*?)^>>>>>>> [^\n]*(?:\n|$)", re.M | re.S)
-MARKER = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})(?: |$)", re.M)
+                  r"^=======\r?\n(.*?)^>>>>>>> [^\n]*(?:\n|$)", re.M | re.S)
+MARKER = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})(?: |\r?$)", re.M)
 
 
 class ReviewRequired(RuntimeError):

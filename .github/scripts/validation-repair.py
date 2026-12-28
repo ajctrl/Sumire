@@ -102,20 +102,21 @@ def candidate_depth(sync, base, upstream, head, next_state):
     current, depth = head, 0
     seen = set()
     while True:
-        tree = sync.git("rev-parse", current + "^{tree}")
+        tree = sync.git_value("rev-parse", current + "^{tree}")
         if tree in seen:
             raise sync.conflict_resolver.policy.ReviewRequired("Validation repairs repeat a previous candidate tree")
         seen.add(tree)
+        # Only the exact ASCII trailers matter. Other lines can use any encoding.
         message = sync.git("show", "-s", "--format=%B", current).splitlines()
-        if (f"Sumire-Sync-Tree: {sync.git('rev-parse', current + '^{tree}')}" not in message
-                or f"Sumire-Conflict-Policy: {sync.conflict_resolver.policy.VERSION}" not in message
-                or json.loads(sync.git("show", f"{current}:{sync.STATE}")) != next_state
+        if (f"Sumire-Sync-Tree: {tree}".encode("ascii") not in message
+                or f"Sumire-Conflict-Policy: {sync.conflict_resolver.policy.VERSION}".encode("ascii") not in message
+                or json.loads(sync.git_file(current, sync.STATE)) != next_state
                 or sync.diff_paths(base, current, "--", ".github", ":(exclude).github/upstream.json")):
             raise sync.conflict_resolver.policy.ReviewRequired("Existing update branch was modified")
-        parents = sync.git("show", "-s", "--format=%P", current).split()
+        parents = sync.git_value("show", "-s", "--format=%P", current).split()
         if parents == [base, upstream]:
             return depth
-        if len(parents) != 1 or f"Sumire-Repair-Parent: {parents[0]}" not in message:
+        if len(parents) != 1 or f"Sumire-Repair-Parent: {parents[0]}".encode("ascii") not in message:
             break
         current = parents[0]
         depth += 1
@@ -130,10 +131,10 @@ def resume(sync, run_id, context, *, latest_upstream=None):
     repo = os.environ["GITHUB_REPOSITORY"]
     if repo != "ajctrl/Sumire":
         raise ValueError("Unexpected repository")
-    if sync.git("status", "--porcelain"):
+    if sync.git("status", "--porcelain", "-z"):
         raise RuntimeError("The working tree must be clean")
     sync.git("fetch", "--no-tags", "origin", "dev")
-    base = sync.git("rev-parse", "origin/dev")
+    base = sync.git_value("rev-parse", "origin/dev")
     result = failure(repo, run_id)
     if result is None:
         sync.output(changed="false", paused="true", base=base)
@@ -141,7 +142,7 @@ def resume(sync, run_id, context, *, latest_upstream=None):
         return
     plan, evidence = result
     pull = sync.api(f"repos/{repo}/pulls/{plan['pr']}")
-    if (base != plan["base"] or sync.git("rev-parse", "HEAD") != base
+    if (base != plan["base"] or sync.git_value("rev-parse", "HEAD") != base
             or pull["state"] != "open" or pull["draft"] or pull["base"]["ref"] != "dev"
             or pull["head"]["repo"]["full_name"] != repo or pull["head"]["sha"] != plan["head"]):
         sync.output(changed="false", paused="true", base=base)
@@ -150,9 +151,9 @@ def resume(sync, run_id, context, *, latest_upstream=None):
     head = plan["head"]
     branch = pull["head"]["ref"]
     sync.git("fetch", "--no-tags", "origin", f"refs/heads/{branch}")
-    if sync.git("rev-parse", "FETCH_HEAD") != head:
+    if sync.git_value("rev-parse", "FETCH_HEAD") != head:
         raise RuntimeError("Candidate changed while loading validation")
-    next_state = json.loads(sync.git("show", f"{head}:{sync.STATE}"))
+    next_state = json.loads(sync.git_file(head, sync.STATE))
     upstream, tag = next_state["commit"], next_state["tag"]
     sync.version(tag)
     if next_state["repository"] != sync.UPSTREAM or branch != f"upstream/{tag}-{base[:12]}":
@@ -168,7 +169,7 @@ def resume(sync, run_id, context, *, latest_upstream=None):
     directory = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "upstream-review"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "validation-failure.json").write_text(json.dumps(
-        {"run": url, "plan": plan, "failures": evidence}, ensure_ascii=False, indent=2))
+        {"run": url, "plan": plan, "failures": evidence}, ensure_ascii=False, indent=2), encoding="utf-8")
     if depth >= MAX_REPAIRS:
         raise sync.conflict_resolver.policy.ReviewRequired(
             f"Validation still fails after {MAX_REPAIRS} repairs. Candidate: {head}. Logs: {url}")
@@ -189,28 +190,29 @@ def resume(sync, run_id, context, *, latest_upstream=None):
             raise
         except (RuntimeError, ValueError) as error:
             raise sync.conflict_resolver.policy.ReviewRequired(f"Validation repair stopped: {error}") from error
-        if not changed or (not sync.diff_paths() and not sync.git("ls-files", "--others", "--exclude-standard")):
+        if not changed or (not sync.diff_paths() and not sync.git("ls-files", "-z", "--others", "--exclude-standard")):
             raise sync.conflict_resolver.policy.ReviewRequired(f"Repair made no changes. Logs: {url}")
         sync.git("--literal-pathspecs", "add", "--all", "--", *changed)
         if sync.diff_paths("--cached", "--", ".github"):
             raise sync.conflict_resolver.policy.ReviewRequired("Validation repair changes automation")
-        if Path(sync.STATE).read_text() != sync.git("show", f"{head}:{sync.STATE}") + "\n":
+        if Path(sync.STATE).read_bytes() != sync.git("show", f"{head}:{sync.STATE}"):
             raise sync.conflict_resolver.policy.ReviewRequired("Validation repair changed upstream identity")
-        if sync.release_versions.version_info(Path(sync.VERSION_FILE).read_text()) != sync.release_versions.version_info(
-                sync.git("show", f"{head}:{sync.VERSION_FILE}")):
+        gradle = sync.utf8_text(Path(sync.VERSION_FILE).read_bytes(), f"file: {sync.VERSION_FILE}")
+        if sync.release_versions.version_info(gradle) != sync.release_versions.version_info(
+                sync.git_file(head, sync.VERSION_FILE)):
             raise sync.conflict_resolver.policy.ReviewRequired("Validation repair changed release version numbers")
-        previous_trees = set(sync.git("log", "--first-parent", "--format=%T", f"{base}..{head}").splitlines())
-        if sync.git("write-tree") in previous_trees:
+        previous_trees = set(sync.git_value("log", "--first-parent", "--format=%T", f"{base}..{head}").splitlines())
+        if sync.git_value("write-tree") in previous_trees:
             raise sync.conflict_resolver.policy.ReviewRequired("Repair repeats a previous candidate tree")
         sync.run("python3", ".github/scripts/check-fork-invariants.py")
         resolver.assess_update(sync.review_target(base))
         sync.git("config", "user.name", "github-actions[bot]")
         sync.git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
         sync.git("commit", "-m", f"Repair upstream {tag} validation (repair {depth + 1})", "-m",
-                 f"Sumire-Sync-Tree: {sync.git('write-tree')}\n"
+                 f"Sumire-Sync-Tree: {sync.git_value('write-tree')}\n"
                  f"Sumire-Conflict-Policy: {sync.conflict_resolver.policy.VERSION}\n"
                  f"Sumire-Repair-Parent: {head}\nValidation-Run: {url}")
-        repaired = sync.git("rev-parse", "HEAD")
+        repaired = sync.git_value("rev-parse", "HEAD")
         # Recheck base and PR, then require an ordinary fast-forward push.
         latest = sync.api(f"repos/{repo}/pulls/{plan['pr']}")
         if (sync.api(f"repos/{repo}/git/ref/heads/dev")["object"]["sha"] != base

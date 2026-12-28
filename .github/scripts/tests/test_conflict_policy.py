@@ -13,6 +13,12 @@ def conflict(ours="fork\n", base="old\n", theirs="upstream\n"):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_crlf_hunks_and_unresolved_markers_are_detected_without_conversion(self):
+        original = conflict().replace("\n", "\r\n")
+        policy.check_conflict("app/build.gradle", original)
+        with self.assertRaises(policy.ReviewRequired):
+            policy.check_edits([], {"helper.kt": {"text": "code\r\n=======\r\n"}})
+
     def test_application_tests_build_and_sensitive_topics_are_not_blanket_blocked(self):
         for path in ("app/build.gradle", "gradle/libs.versions.toml", "app/src/main/AndroidManifest.xml",
                      "app/src/main/java/Feature.kt", "app/src/test/java/FeatureTest.kt",

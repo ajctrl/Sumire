@@ -230,8 +230,10 @@ class CodexWorker:
             "--output-last-message", str(self.output), "-",
         ]
         with worker_access(self.root, self.home, self.output, user, writable=self.editable):
-            return subprocess.run(command, input=prompt, text=True, capture_output=True,
-                                  cwd=self.workspace).returncode
+            # Git diagnostics can include raw path bytes. Only the answer file
+            # is a structured result, so neither CLI stream needs decoding.
+            return subprocess.run(command, input=prompt, encoding="utf-8", cwd=self.workspace,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
 
 class Resolver(transport.UpdateResolver):
@@ -260,14 +262,17 @@ class Resolver(transport.UpdateResolver):
         if worker.editable:
             # worker_access has restored ownership. Persist partial edits and the
             # newest tool transcript even when the gateway stopped for the day.
-            changed = edits.changes(worker.workspace, worker.before)
+            try:
+                changed = edits.changes(worker.workspace, worker.before)
+            except UnicodeError as error:
+                raise policy.ReviewRequired(str(error)) from error
             latest = self.state.data["repairs"].get(key, {})
             self.state.remember(key, self.task, edits=changed, transcript=latest.get("transcript", []))
         if gateway.failure is not None:
             raise gateway.failure
         if returncode:
             raise RuntimeError("Codex did not finish; human review required")
-        answer = json.loads(worker.output.read_text())
+        answer = json.loads(worker.output.read_text(encoding="utf-8"))
         if worker.editable:
             answer["edits"] = changed
         else:

@@ -89,6 +89,16 @@ class WorkerGitTests(unittest.TestCase):
         (self.copy / "conflict").write_text("worker edit\n")
         self.assertNotEqual(Path("conflict").read_text(), "worker edit\n")
 
+    def test_non_utf8_index_entries_survive_export_byte_for_byte(self):
+        name = b"legacy-\xff\tfile"
+        Path(os.fsdecode(name)).write_bytes(b"\x81\r\n")
+        self.git("add", "--", name)
+        self.export()
+        command = ["git", "ls-files", "--stage", "-z"]
+        original = subprocess.check_output(command)
+        self.assertIn(b"\t" + name + b"\0", original)
+        self.assertEqual(subprocess.check_output(command, cwd=self.copy), original)
+
     def test_review_sees_staged_resolution_on_top_of_candidate(self):
         Path("conflict").write_text("merged\n")
         self.git("add", "conflict")

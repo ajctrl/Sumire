@@ -143,13 +143,16 @@ class RepairIntegrationTests(fixtures.MergeFixture):
         self.assertEqual(self.git("rev-parse", "HEAD"), repaired)
 
     def test_successful_repair_never_materializes_the_full_shift_jis_patch(self):
-        content = self.add_upstream_shift_jis()
+        path = os.fsdecode("docs/新規資料.txt".encode("cp932"))
+        content = self.add_upstream_shift_jis(path)
+        self.git("config", "core.quotePath", "false")
         self.candidate()
         with patch.object(sync, "review_patch") as capture:
             calls = self.resume({"fork.txt": {"text": "fixed\n", "executable": False}})
             capture.assert_not_called()
         self.assertEqual(calls.call_count, 2)
-        self.assertEqual(Path("docs/notes.txt").read_bytes(), content)
+        self.assertEqual(Path(path).read_bytes(), content)
+        self.assertIn(path, sync.diff_paths(self.base, "HEAD"))
         self.assertIn("full_validation=true", (self.root / "outputs").read_text())
 
     def test_validation_handoff_attaches_exact_failed_candidate_despite_local_edits(self):
