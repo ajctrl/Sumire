@@ -84,15 +84,7 @@ class ProvenanceTests(unittest.TestCase):
             self.assertIsNone(self.load())
 
 
-class RepairIntegrationTests(unittest.TestCase):
-    # Reuse the local fork/upstream/origin fixture, not its test cases.
-    setUp = fixtures.MergeTests.setUp
-    git = fixtures.MergeTests.git
-    identity = fixtures.MergeTests.identity
-    commit = fixtures.MergeTests.commit
-    fake_run = fixtures.MergeTests.fake_run
-    invoke = fixtures.MergeTests.invoke
-
+class RepairIntegrationTests(fixtures.MergeFixture):
     def candidate(self):
         with patch.dict(os.environ, OPENAI_BUDGET_FILE=str(self.root / "ledger")):
             self.invoke()
@@ -106,9 +98,11 @@ class RepairIntegrationTests(unittest.TestCase):
         (self.root / "outputs").unlink()
 
     def resume(self, edits=None, error=None, after_api=None):
-        def response(*args, **kwargs):
+        def response(payload, path, *, editable=False):
             if error:
                 raise error
+            if not editable:
+                return {"requires_review": False, "reason": "通常の更新"}
             return {"completed": True, "requires_review": False, "reason": "diagnosed failure", "edits": edits or {}}
         def api(path):
             if path.endswith("/git/ref/heads/dev"):
@@ -117,7 +111,7 @@ class RepairIntegrationTests(unittest.TestCase):
         env = dict(OPENAI_API_KEY="test-only", OPENAI_BUDGET_FILE=str(self.root / "ledger"),
                    SUMIRE_FAILED_VALIDATION_RUN="20")
         with patch.dict(os.environ, **env), \
-                patch.object(repair, "failure", return_value=(self.plan, [{"log": "test failed", "url": "job"}])) , \
+                patch.object(repair, "failure", return_value=(self.plan, [{"log": "test failed", "url": "job"}])), \
                 patch.object(sync, "api", side_effect=after_api or api), \
                 patch.object(sync, "run", side_effect=self.fake_run), \
                 patch.object(sync.conflict_resolver.Resolver, "complete", side_effect=response) as complete:
@@ -133,7 +127,11 @@ class RepairIntegrationTests(unittest.TestCase):
         self.assertEqual(self.git("ls-remote", "origin", f"refs/heads/{self.branch}").split()[0], repaired)
         self.assertEqual(repair.candidate_depth(sync, self.base, self.target, repaired, self.next_state), 1)
         self.assertIn("full_validation=true", (self.root / "outputs").read_text())
-        description = json.loads(calls.call_args.args[0]["input"])
+        edit, review = calls.call_args_list
+        self.assertTrue(edit.kwargs["editable"])
+        self.assertFalse(review.kwargs.get("editable", False))
+        self.assertIn(self.git("rev-parse", "HEAD^{tree}"), review.args[0]["input"])
+        description = json.loads(edit.args[0]["input"])
         self.assertEqual(description["conflicts"], [])
         self.assertEqual(description["whole_update"]["candidate"], self.head)
         self.assertNotIn("diff", description["whole_update"])
@@ -201,16 +199,22 @@ class RepairIntegrationTests(unittest.TestCase):
         self.assertIn("protected path", reason)
         self.assertIn("/actions/runs/20", reason)
 
-    def test_more_than_two_repairs_continue_but_repeated_candidate_is_handed_off(self):
+    def apply_repairs(self, count):
         self.candidate()
-        for count in range(1, 6):
-            self.resume({"fork.txt": {"text": f"fix {count}\n", "executable": False}})
+        for attempt in range(1, count + 1):
+            calls = self.resume({"fork.txt": {"text": f"fix {attempt}\n", "executable": False}})
+            self.assertEqual([(call.args[1], call.kwargs.get("editable", False))
+                              for call in calls.call_args_list],
+                             [("direct-update", True), ("complete update", False)])
+            self.record_review.assert_not_called()
             self.head = self.git("rev-parse", "HEAD")
             self.plan["head"] = self.head
             self.pull["head"]["sha"] = self.head
             self.git("switch", "dev")
-            self.record_review.assert_not_called()
-        self.assertEqual(repair.candidate_depth(sync, self.base, self.target, self.head, self.next_state), 5)
+        self.assertEqual(repair.candidate_depth(sync, self.base, self.target, self.head, self.next_state), count)
+
+    def test_more_than_two_repairs_continue_but_repeated_candidate_is_handed_off(self):
+        self.apply_repairs(5)
         calls = self.resume({"fork.txt": {"text": "fix 1\n", "executable": False}})
         calls.assert_called_once()
         self.record_review.assert_called_once()
@@ -224,16 +228,7 @@ class RepairIntegrationTests(unittest.TestCase):
         self.assertEqual(self.record_review.call_count, 1)
 
     def test_ten_repairs_are_allowed_but_eleventh_is_handed_off_without_codex(self):
-        self.candidate()
-        for count in range(1, 11):
-            calls = self.resume({"fork.txt": {"text": f"fix {count}\n", "executable": False}})
-            calls.assert_called_once()
-            self.record_review.assert_not_called()
-            self.head = self.git("rev-parse", "HEAD")
-            self.plan["head"] = self.head
-            self.pull["head"]["sha"] = self.head
-            self.git("switch", "dev")
-        self.assertEqual(repair.candidate_depth(sync, self.base, self.target, self.head, self.next_state), 10)
+        self.apply_repairs(10)
         calls = self.resume({"fork.txt": {"text": "fix 11\n", "executable": False}})
         calls.assert_not_called()
         self.record_review.assert_called_once()

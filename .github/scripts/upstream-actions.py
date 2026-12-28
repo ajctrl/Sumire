@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import NamedTuple
 
 spec = importlib.util.spec_from_file_location("sync", Path(__file__).with_name("sync-upstream.py"))
 sync = importlib.util.module_from_spec(spec)
@@ -20,6 +21,23 @@ BOT = "github-actions[bot]"
 MARKER = "<!-- sumire-actions-review:"
 REPORT = "<!-- sumire-actions-report:"
 UPSTREAM_URL = f"https://github.com/{sync.UPSTREAM}.git"
+
+
+class Proposal:
+    """Keep the tag, commit and report identifiers tied to the same diff."""
+
+    def __init__(self, tag, commit, diff):
+        self.tag = tag
+        self.commit = commit
+        self.diff = diff
+        self.key = hashlib.sha256(diff.encode()).hexdigest()
+        self.report_marker = f"{REPORT}{self.key}:{tag}:{commit}:"
+
+
+class ReviewBranch(NamedTuple):
+    name: str
+    pull: dict | None = None
+    comment: dict | None = None
 
 
 def publish(endpoint, data, method="POST"):
@@ -65,18 +83,19 @@ def analysis(start, upstream, key):
         "text": {"format": {"schema": {"type": "object", "additionalProperties": False,
                                        "properties": {"summary": {"type": "string"}},
                                        "required": ["summary"]}}}}
-    result = resolver.complete(payload, "actions-review", *resolver.model_limits())
+    result = resolver.complete(payload, "actions-review")
     return result["summary"].strip()[:3000]
 
 
-def description(previous, tag, upstream, diff, key, summary=""):
+def description(previous, proposal, summary=""):
     start = previous["commit"]
+    tag, upstream = proposal.tag, proposal.commit
     status = "analyzed" if summary else "pending"
     report = html.escape(summary[:3000], quote=False) or "未取得。下記の差分を確認してください。"
-    patch = html.escape(diff) or "本家で変更が取り消され、現在の差分はありません。"
+    patch = html.escape(proposal.diff) or "本家で変更が取り消され、現在の差分はありません。"
     if len(patch) > 46000:
         patch = patch[:46000] + "\n… 省略。上記の git diff で全文を確認してください。"
-    return (f"{REPORT}{key}:{tag}:{upstream}:{status} -->\n"
+    return (f"{proposal.report_marker}{status} -->\n"
             f"## GitHub Actions の手動レビュー（{previous['tag']} → {tag}）\n\n"
             f"本家の [変更範囲](https://github.com/{sync.UPSTREAM}/compare/{start}...{upstream}) "
             "のうち、下記は両端の `.github` の差分です。アプリの同期は別途進みます。\n\n"
@@ -135,23 +154,23 @@ def still_draft(pull, head):
             (current["head"]["repo"] or {}).get("full_name") == REPO)
 
 
-def update_report(pull, head, comment, previous, tag, upstream, diff, key):
+def update_report(pull, head, comment, previous, proposal):
     number = pull["number"]
     if not still_draft(pull, head):
         return
-    pending = description(previous, tag, upstream, diff, key)
-    if comment and comment["body"].startswith(f"{REPORT}{key}:{tag}:{upstream}:analyzed -->"):
+    if comment and comment["body"].startswith(f"{proposal.report_marker}analyzed -->"):
         return
+    pending = description(previous, proposal)
     if not comment:
         comment = publish(f"issues/{number}/comments", {"body": pending})
     elif comment["body"] != pending:
         comment = publish(f"issues/comments/{comment['id']}", {"body": pending}, "PATCH")
 
     # Only edit our own report. A maintainer can take over during analysis.
-    summary = analysis(previous["commit"], upstream, key) if diff else ""
+    summary = analysis(previous["commit"], proposal.commit, proposal.key) if proposal.diff else ""
     if summary and still_draft(pull, head):
         publish(f"issues/comments/{comment['id']}", {
-            "body": description(previous, tag, upstream, diff, key, summary)}, "PATCH")
+            "body": description(previous, proposal, summary)}, "PATCH")
 
 
 def actions_diff(start, end):
@@ -180,90 +199,100 @@ def previous_proposal(parent, tag, upstream):
     return state
 
 
-def review(previous, tag, upstream):
-    base = sync.git("rev-parse", "HEAD")
-    start = previous["commit"]
-    prefix = f"upstream-actions/{start[:12]}"
-    diff = actions_diff(start, upstream)
-    key = hashlib.sha256(diff.encode()).hexdigest()
+def select_branch(base, prefix, latest):
     active, closed = review_pulls(prefix)
     if len(active) > 1:
         numbers = ", ".join(f"#{p['number']}" for p in active)
         warn(f"確認対象が同じPRが複数開いています。自動更新を保留しました（{numbers}）。")
         return
-    # Reopening and closing an older PR makes its report the latest decision.
-    pull = active[0] if active else max(
-        closed, key=lambda p: (p.get("closed_at") or "", p["number"]), default=None)
-    comment = bot_report(pull["number"]) if pull else None
-    branch = prefix
-    if pull:
-        branch = pull["head"]["ref"]
-        if pull["state"] == "closed":
-            # Never reuse a closed branch or advance the reviewed boundary on close.
-            same = (comment["body"].startswith(f"{REPORT}{key}:") if comment else
-                    (pull["body"] or "").startswith(f"{MARKER}{key}:"))
-            if same or not diff:
-                return
-            # A revert can restore this checkpoint. A merge during the run can
-            # also leave us looking at a stale checkout, so verify dev first.
-            current = sync.git("ls-remote", "--exit-code", "origin", "refs/heads/dev").split()[0]
-            if current != base:
-                warn("実行中に dev が更新されました。次回の同期で確認範囲を再判定します。")
-                return
-            # The last closed PR's suffix may already belong to a newer PR.
-            branch = f"{prefix}-after-{max(p['number'] for p in closed)}"
-            pull = comment = None
-    if not diff and not pull:
+    if active:
+        pull = active[0]
+        return ReviewBranch(pull["head"]["ref"], pull, bot_report(pull["number"]))
+    if not latest.diff:
         return
+    if not closed:
+        return ReviewBranch(prefix)
 
-    ref = f"refs/heads/{branch}"
+    # Reopening and closing an older PR makes its report the latest decision.
+    last = max(closed, key=lambda p: (p.get("closed_at") or "", p["number"]))
+    comment = bot_report(last["number"])
+    same = (comment["body"].startswith(f"{REPORT}{latest.key}:") if comment else
+            (last["body"] or "").startswith(f"{MARKER}{latest.key}:"))
+    if same:
+        return
+    # A revert can restore this checkpoint. A merge during the run can
+    # also leave us looking at a stale checkout, so verify dev first.
+    current = sync.git("ls-remote", "--exit-code", "origin", "refs/heads/dev").split()[0]
+    if current != base:
+        warn("実行中に dev が更新されました。次回の同期で確認範囲を再判定します。")
+        return
+    # The last closed PR's suffix may already belong to a newer PR.
+    return ReviewBranch(f"{prefix}-after-{max(p['number'] for p in closed)}")
+
+
+def prepare_branch(base, start, branch, latest):
+    """Return the proposed head and report target, or stop for manual review."""
+    ref = f"refs/heads/{branch.name}"
     parent = base
-    proposed = None
     if sync.git("ls-remote", "--heads", "origin", ref):
         sync.git("fetch", "--no-tags", "origin", ref)
         parent = sync.git("rev-parse", "FETCH_HEAD")
         paths = sync.git("diff", "--name-only", f"{base}...{parent}")
-        target = f"PR #{pull['number']}" if pull else branch
+        pull = branch.pull
+        target = f"PR #{pull['number']}" if pull else branch.name
         try:
-            proposed = previous_proposal(parent, tag, upstream)
+            state = previous_proposal(parent, latest.tag, latest.commit)
         except (ValueError, subprocess.CalledProcessError):
             warn(f"{target} の確認記録と本家タグのコミットが一致しないか、照合できません。"
                  f"マージ前に {CHECKPOINT} を確認してください。")
             return
-        proposed_diff = actions_diff(start, proposed["commit"])
+        diff = latest.diff if state["commit"] == latest.commit else actions_diff(start, state["commit"])
+        proposed = Proposal(state["tag"], state["commit"], diff)
         if paths != CHECKPOINT or (pull and (not pull["draft"] or not still_draft(pull, parent))):
             # Audit the actual proposal, not a potentially newer upstream release.
-            proposed_key = hashlib.sha256(proposed_diff.encode()).hexdigest()
-            marker = f"{REPORT}{proposed_key}:{proposed['tag']}:{proposed['commit']}:"
-            if not comment or not comment["body"].startswith(marker):
+            if not branch.comment or not branch.comment["body"].startswith(proposed.report_marker):
                 warn(f"{target} の専用コメントと確認記録が一致しません。マージ前に "
-                     f"{proposed['tag']}（{proposed['commit']}）の差分を確認してください。")
+                     f"{proposed.tag}（{proposed.commit}）の差分を確認してください。")
             return
-        # A push and a comment update can fail independently. Compare actual
-        # upstream trees, never use the displayed report as the proposed state.
-        if proposed_diff == diff:
-            tag, upstream = proposed["tag"], proposed["commit"]
-    elif pull:
+        # A push and a comment update can fail independently. Keep the existing
+        # commit when its diff is current, even if the report still needs repair.
+        if proposed.diff == latest.diff:
+            return parent, proposed
+    elif branch.pull:
         raise RuntimeError("Missing Actions review branch")
 
-    head = parent
-    if not proposed or proposed["commit"] != upstream:
-        head = checkpoint_commit(parent, tag, upstream)
-        sync.git("push", "origin", f"{head}:{ref}")
+    head = checkpoint_commit(parent, latest.tag, latest.commit)
+    sync.git("push", "origin", f"{head}:{ref}")
+    return head, latest
 
-    if not pull:
-        body = (f"{MARKER}{key}:created -->\n"
-                "本家の差分と Codex の分析はこのPRの自動コメントにあります。"
-                f"マージ前にコメントの対象と `{CHECKPOINT}` のタグ・コミットが一致することを確認してください。\n\n"
-                "採用する変更をこのブランチに手動で追加し、検証後にマージしてください。"
-                "採用しない場合も記録だけをマージすると、この範囲を確認済みにできます。")
-        pull = publish("pulls", dict(title=f"GitHub Actions の手動レビュー（{previous['tag']} 以降）",
-                                     body=body, base="dev", head=branch, draft=True))
+
+def open_draft(branch, previous_tag, key):
+    body = (f"{MARKER}{key}:created -->\n"
+            "本家の差分と Codex の分析はこのPRの自動コメントにあります。"
+            f"マージ前にコメントの対象と `{CHECKPOINT}` のタグ・コミットが一致することを確認してください。\n\n"
+            "採用する変更をこのブランチに手動で追加し、検証後にマージしてください。"
+            "採用しない場合も記録だけをマージすると、この範囲を確認済みにできます。")
+    return publish("pulls", dict(title=f"GitHub Actions の手動レビュー（{previous_tag} 以降）",
+                                 body=body, base="dev", head=branch, draft=True))
+
+
+def review(previous, tag, upstream):
+    base = sync.git("rev-parse", "HEAD")
+    start = previous["commit"]
+    latest = Proposal(tag, upstream, actions_diff(start, upstream))
+    branch = select_branch(base, f"upstream-actions/{start[:12]}", latest)
+    if branch is None:
+        return
+    prepared = prepare_branch(base, start, branch, latest)
+    if prepared is None:
+        return
+    head, proposal = prepared
+    pull = branch.pull or open_draft(branch.name, previous["tag"], proposal.key)
     print(f"::notice::Manual Actions review: {pull['html_url']}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
             stream.write(f"## GitHub Actions の手動レビュー\n\n{pull['html_url']}\n")
-    update_report(pull, head, comment, previous, tag, upstream, diff, key)
+    update_report(pull, head, branch.comment, previous, proposal)
 
 
 def main():

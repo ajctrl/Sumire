@@ -32,7 +32,9 @@ class ReleaseTests(unittest.TestCase):
                 sync.release_tag(release, "v1.7.128")
 
 
-class MergeTests(unittest.TestCase):
+class MergeFixture(unittest.TestCase):
+    """Local upstream, fork and bare origin for sync and validation repair tests."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -72,12 +74,6 @@ class MergeTests(unittest.TestCase):
                               RUNNER_TEMP=str(self.root / "runner-temp"))
         self.env.start()
         self.addCleanup(self.env.stop)
-        # Exercise real transport/ledger logic with mocked OpenAI responses;
-        # Codex subprocess/gateway isolation has separate tests.
-        complete = patch.object(sync.conflict_resolver.Resolver, "complete",
-                                sync.conflict_resolver.transport.Resolver.complete)
-        complete.start()
-        self.addCleanup(complete.stop)
         pending = patch.object(sync.upstream_review, "find", return_value=None)
         self.pending_review = pending.start()
         self.addCleanup(pending.stop)
@@ -85,9 +81,6 @@ class MergeTests(unittest.TestCase):
         self.record_review = record.start()
         self.addCleanup(record.stop)
         self.real_run = sync.run
-        risk = patch.object(sync.conflict_resolver.Resolver, "assess_update")
-        risk.start()
-        self.addCleanup(risk.stop)
 
     def git(self, *args):
         return subprocess.run(["git", *args], check=True, text=True,
@@ -117,6 +110,8 @@ class MergeTests(unittest.TestCase):
                 patch.object(sync, "run", side_effect=self.fake_run):
             sync.main()
 
+
+class MergeTests(MergeFixture):
     def prepare_document_conflicts(self, count):
         """Create real three-stage conflicts sharing a common document baseline."""
         paths = [Path("docs/guide.md")] + [Path(f"docs/guide-{i}.md") for i in range(count - 1)]
@@ -147,17 +142,22 @@ class MergeTests(unittest.TestCase):
         paths = self.prepare_document_conflicts(9)
         changed = {str(path): {"text": "combined prose\n", "executable": False} for path in paths}
         changed["related.kt"] = {"text": "related adjustment\n", "executable": False}
+        repair = {"completed": True, "requires_review": False, "reason": "通常の更新", "edits": changed}
         with patch.dict(os.environ, OPENAI_API_KEY="test-only", OPENAI_BUDGET_FILE=str(self.root / "ledger")), \
-                patch.object(sync.conflict_resolver.Resolver, "complete", return_value={
-                    "completed": True, "requires_review": False, "reason": "通常の更新", "edits": changed}) as complete:
+                patch.object(sync.conflict_resolver.Resolver, "complete",
+                             side_effect=[repair, {"requires_review": False}]) as complete:
             self.invoke()
-        self.assertTrue(complete.call_args.kwargs["editable"])
-        description = json.loads(complete.call_args.args[0]["input"])
+        edit, review = complete.call_args_list
+        self.assertTrue(edit.kwargs["editable"])
+        self.assertEqual(review.args[1], "complete update")
+        self.assertFalse(review.kwargs.get("editable", False))
+        self.assertIn(self.base, review.args[0]["input"])
+        description = json.loads(edit.args[0]["input"])
         self.assertEqual(description["whole_update"]["base"], self.base)
         self.assertEqual(description["whole_update"]["upstream"], self.target)
         self.assertIn("summary", description["whole_update"])
         self.assertNotIn("diff", description["whole_update"])
-        self.assertNotIn("upstream prose", complete.call_args.args[0]["input"])
+        self.assertNotIn("upstream prose", edit.args[0]["input"])
         self.assertEqual(self.git("show", "HEAD:related.kt"), "related adjustment")
         for path in paths:
             self.assertEqual(path.read_text(), "combined prose\n")
@@ -406,7 +406,7 @@ class MergeTests(unittest.TestCase):
         with patch.object(sync.conflict_resolver, "Resolver", return_value=client):
             self.invoke()
             self.assertIn("no common history", self.record_review.call_args.args[4])
-        client.resolve.assert_not_called()
+        client.repair_update.assert_not_called()
         self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
         self.assertIn("review_required=true", (self.root / "outputs").read_text())
 

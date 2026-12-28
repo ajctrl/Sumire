@@ -113,6 +113,35 @@ class ActionsReviewTests(unittest.TestCase):
     def checkpoint(self, branch=None):
         return json.loads(self.git("show", f"origin/{branch or self.branch}:{actions.CHECKPOINT}"))
 
+    def change_upstream_workflow(self, content):
+        self.git("switch", "upstream")
+        self.workflow.parent.mkdir(parents=True, exist_ok=True)
+        self.workflow.write_text(content)
+        commit = self.commit("change upstream workflow")
+        self.git("switch", "dev")
+        return commit
+
+    def fail_second_report_update(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        with patch.object(actions, "publish", side_effect=RuntimeError("PATCH failed")):
+            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
+                actions.review(self.state, "v1.0.2", self.second)
+        self.assertEqual(self.checkpoint()["commit"], self.second)
+        self.assertIn(self.first, self.comments[1][0]["body"])
+
+    def merge_first_review(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.git("merge", "--no-ff", "--no-edit", "origin/" + self.branch)
+        self.pulls[0].update(state="closed", merged_at="2026-01-01T00:00:00Z")
+
+    def reopen_first_review(self, *, close_second=True):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.pulls[0].update(state="closed", closed_at="2026-01-01T00:00:00Z")
+        actions.review(self.state, "v1.0.2", self.second)
+        if close_second:
+            self.pulls[1].update(state="closed", closed_at="2026-01-02T00:00:00Z")
+        self.pulls[0].update(state="open", closed_at=None)
+
     def test_cumulative_draft_and_no_workflow_or_app_installed(self):
         with patch.object(actions, "analysis", return_value="手動確認") as summary:
             actions.review(self.state, "v1.0.1", self.first)
@@ -140,6 +169,37 @@ class ActionsReviewTests(unittest.TestCase):
     def test_unchanged_actions_skip_pr(self):
         actions.review(self.state, "v1.0.1", self.start)
         self.assertFalse(self.pulls)
+
+    def test_analysis_uses_read_only_resolver_from_confirmed_commit(self):
+        with patch.dict(os.environ, OPENAI_API_KEY="test"), \
+                patch.object(actions.sync.conflict_resolver, "Resolver", autospec=True) as resolver:
+            resolver.return_value.complete.return_value = {"summary": "分析"}
+            actions.review(self.state, "v1.0.1", self.first)
+        self.assertEqual(resolver.call_args.kwargs["revisions"], (self.start, self.first))
+        call = resolver.return_value.complete.call_args
+        self.assertEqual(call.args[1], "actions-review")
+        self.assertFalse(call.kwargs.get("editable", False))
+        self.assertIn("<pre>分析</pre>", self.comments[1][0]["body"])
+
+    def test_upstream_revert_refreshes_open_draft_without_analysis(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        reverted = self.change_upstream_workflow("original\n")
+        with patch.object(actions, "analysis") as analyze:
+            actions.review(self.state, "v1.0.4", reverted)
+            analyze.assert_not_called()
+        self.assertEqual(len(self.pulls), 1)
+        self.assertEqual(self.checkpoint()["commit"], reverted)
+        self.assertIn("現在の差分はありません", self.comments[1][0]["body"])
+
+    def test_failed_draft_creation_reuses_pushed_checkpoint(self):
+        with patch.object(actions, "publish", side_effect=RuntimeError("POST failed")):
+            with self.assertRaisesRegex(RuntimeError, "POST failed"):
+                actions.review(self.state, "v1.0.2", self.second)
+        head = self.git("rev-parse", "origin/" + self.branch)
+        actions.review(self.state, "v1.0.3", self.third)
+        self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
+        self.assertEqual(self.writes, [("POST", "pulls"), ("POST", "issues/1/comments")])
+        self.assertIn(self.second, self.comments[1][0]["body"])
 
     def test_latest_confirmed_tag_is_rechecked_without_starting_a_review(self):
         tag = self.state["tag"]
@@ -215,18 +275,8 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertEqual(len(self.comments[1]), 2)
 
     def test_failed_report_update_then_revert_reconciles_actual_checkpoint(self):
-        actions.review(self.state, "v1.0.1", self.first)
-        with patch.object(actions, "publish", side_effect=RuntimeError("PATCH failed")):
-            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
-                actions.review(self.state, "v1.0.2", self.second)
-        self.assertEqual(self.checkpoint()["commit"], self.second)
-        self.assertIn(self.first, self.comments[1][0]["body"])
-
-        self.git("switch", "upstream")
-        self.workflow.parent.mkdir(parents=True)
-        self.workflow.write_text("upstream </pre> change\n")
-        reverted = self.commit("revert previous workflow deletion")
-        self.git("switch", "dev")
+        self.fail_second_report_update()
+        reverted = self.change_upstream_workflow("upstream </pre> change\n")
         actions.review(self.state, "v1.0.4", reverted)
         self.assertEqual(self.checkpoint()["commit"], reverted)
         self.assertIn(reverted, self.comments[1][0]["body"])
@@ -234,10 +284,7 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertNotIn("deleted file mode", self.comments[1][0]["body"])
 
     def test_failed_update_retries_report_only_for_identical_target(self):
-        actions.review(self.state, "v1.0.1", self.first)
-        with patch.object(actions, "publish", side_effect=RuntimeError("PATCH failed")):
-            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
-                actions.review(self.state, "v1.0.2", self.second)
+        self.fail_second_report_update()
         head = self.git("rev-parse", "origin/" + self.branch)
         actions.review(self.state, "v1.0.3", self.third)
         self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
@@ -271,9 +318,7 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertEqual(self.checkpoint()["commit"], self.second)
 
     def test_reverted_merge_resumes_from_restored_dev_checkpoint_on_new_diff(self):
-        actions.review(self.state, "v1.0.1", self.first)
-        self.git("merge", "--no-ff", "--no-edit", "origin/" + self.branch)
-        self.pulls[0].update(state="closed", merged_at="2026-01-01T00:00:00Z")
+        self.merge_first_review()
         self.git("revert", "-m", "1", "--no-edit", "HEAD")
         self.git("push", "origin", "dev")
         restored = self.checkpoint("dev")
@@ -291,11 +336,9 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertEqual(self.checkpoint("dev"), restored)
 
     def test_merge_during_review_does_not_create_pr_from_stale_checkout(self):
-        actions.review(self.state, "v1.0.1", self.first)
-        self.git("merge", "--no-ff", "--no-edit", "origin/" + self.branch)
+        self.merge_first_review()
         self.git("push", "origin", "dev")
         self.git("switch", "--detach", self.base)
-        self.pulls[0].update(state="closed", merged_at="2026-01-01T00:00:00Z")
         self.writes.clear()
         with patch.object(actions, "warn") as warning:
             actions.review(self.state, "v1.0.2", self.second)
@@ -304,19 +347,10 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertFalse(self.git("ls-remote", "--heads", "origin", self.branch + "-after-*"))
 
     def test_reclosed_older_pr_suppresses_its_diff_and_never_reuses_newer_branch(self):
-        actions.review(self.state, "v1.0.1", self.first)
-        self.pulls[0].update(state="closed", closed_at="2026-01-01T00:00:00Z")
-        actions.review(self.state, "v1.0.2", self.second)
+        self.reopen_first_review()
         second_branch = self.pulls[1]["head"]["ref"]
-        self.pulls[1].update(state="closed", closed_at="2026-01-02T00:00:00Z")
-        self.pulls[0].update(state="open", closed_at=None)
-        self.git("switch", "upstream")
-        self.workflow.parent.mkdir(parents=True)
-        self.workflow.write_text("updated workflow\n")
-        updated = self.commit("updated while reopened")
-        self.workflow.write_text("another change\n")
-        latest = self.commit("next release")
-        self.git("switch", "dev")
+        updated = self.change_upstream_workflow("updated workflow\n")
+        latest = self.change_upstream_workflow("another change\n")
         actions.review(self.state, "v1.0.4", updated)
         self.assertIn(updated, self.comments[1][0]["body"])
         self.pulls[0].update(state="closed", closed_at="2026-01-03T00:00:00Z")
@@ -348,10 +382,7 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
 
     def test_ready_after_failed_comment_update_warns_without_writing(self):
-        actions.review(self.state, "v1.0.1", self.first)
-        with patch.object(actions, "publish", side_effect=RuntimeError("PATCH failed")):
-            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
-                actions.review(self.state, "v1.0.2", self.second)
+        self.fail_second_report_update()
         self.pulls[0]["draft"] = False
         head = self.git("rev-parse", "origin/" + self.branch)
         self.writes.clear()
@@ -380,16 +411,8 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertEqual(self.checkpoint()["commit"], self.first)
 
     def test_reopened_older_pr_takes_priority_over_newer_closed_pr(self):
-        actions.review(self.state, "v1.0.1", self.first)
-        self.pulls[0]["state"] = "closed"
-        actions.review(self.state, "v1.0.2", self.second)
-        self.pulls[1]["state"] = "closed"
-        self.pulls[0]["state"] = "open"
-        self.git("switch", "upstream")
-        self.workflow.parent.mkdir(parents=True)
-        self.workflow.write_text("different release\n")
-        latest = self.commit("new workflow")
-        self.git("switch", "dev")
+        self.reopen_first_review()
+        latest = self.change_upstream_workflow("different release\n")
         actions.review(self.state, "v1.0.4", latest)
         self.assertEqual(len(self.pulls), 2)
         self.assertEqual(self.checkpoint()["commit"], latest)
@@ -397,10 +420,7 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertIn(self.second, self.comments[2][0]["body"])
 
     def test_multiple_open_reviews_are_left_for_manual_resolution(self):
-        actions.review(self.state, "v1.0.1", self.first)
-        self.pulls[0]["state"] = "closed"
-        actions.review(self.state, "v1.0.2", self.second)
-        self.pulls[0]["state"] = "open"
+        self.reopen_first_review(close_second=False)
         self.writes.clear()
         with patch.object(actions, "warn") as warning:
             actions.review(self.state, "v1.0.3", self.third)
