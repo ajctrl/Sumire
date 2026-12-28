@@ -353,7 +353,7 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertIn(self.second, self.comments[1][0]["body"])
         self.assertIn("v1.0.2", self.comments[1][0]["body"])
 
-    def test_closed_deleted_branch_suppresses_only_last_reported_diff(self):
+    def test_closed_deleted_branch_suppresses_only_last_proposed_diff(self):
         actions.review(self.state, "v1.0.1", self.first)
         self.pulls[0]["state"] = "closed"
         self.git("push", "origin", "--delete", self.branch)
@@ -377,6 +377,40 @@ class ActionsReviewTests(unittest.TestCase):
         actions.review(self.state, "v1.0.3", self.third)
         self.assertEqual(len(self.pulls), 1)
         self.assertEqual(self.checkpoint()["commit"], self.second)
+
+    def test_closed_after_failed_comment_update_suppresses_the_actual_final_diff(self):
+        self.fail_second_report_update()
+        self.pulls[0]["state"] = "closed"
+        self.writes.clear()
+        with patch.object(actions, "warn") as warning, patch.object(actions, "analysis") as analyze:
+            actions.review(self.state, "v1.0.3", self.third)
+            warning.assert_not_called()
+            analyze.assert_not_called()
+        self.assertFalse(self.writes)
+        self.assertEqual(len(self.pulls), 1)
+        self.assertEqual(self.checkpoint("dev"), self.state)
+
+    def test_stale_closed_comment_does_not_hide_return_to_earlier_diff(self):
+        self.fail_second_report_update()
+        self.pulls[0]["state"] = "closed"
+        reverted = self.change_upstream_workflow("upstream </pre> change\n")
+        actions.review(self.state, "v1.0.4", reverted)
+        self.assertEqual(len(self.pulls), 2)
+        self.assertEqual(self.checkpoint()["commit"], self.second)
+        self.assertEqual(self.checkpoint(self.pulls[1]["head"]["ref"])["commit"], reverted)
+        self.assertIn(reverted, self.comments[2][0]["body"])
+        self.assertEqual(self.checkpoint("dev"), self.state)
+
+    def test_closed_comment_cannot_override_moved_tag(self):
+        actions.review(self.state, "v1.0.2", self.second)
+        self.pulls[0]["state"] = "closed"
+        self.git("--git-dir", self.upstream, "tag", "-f", "v1.0.2", self.third)
+        self.writes.clear()
+        with patch.object(actions, "warn") as warning:
+            actions.review(self.state, "v1.0.3", self.third)
+            warning.assert_called_once()
+            self.assertIn("PR #1", warning.call_args.args[0])
+        self.assertFalse(self.writes)
 
     def close_updated_review_without_report(self):
         actions.review(self.state, "v1.0.1", self.first)
@@ -463,6 +497,7 @@ class ActionsReviewTests(unittest.TestCase):
         self.reopen_first_review()
         second_branch = self.pulls[1]["head"]["ref"]
         updated = self.change_upstream_workflow("updated workflow\n")
+        self.git("push", self.upstream, f"{updated}:refs/tags/v1.0.4")
         latest = self.change_upstream_workflow("another change\n")
         actions.review(self.state, "v1.0.4", updated)
         self.assertIn(updated, self.comments[1][0]["body"])

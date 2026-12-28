@@ -224,14 +224,10 @@ def previous_proposal(parent, start, latest):
 
 
 def closed_review_matches(pull, start, latest):
-    comment = bot_report(pull["number"])
-    if comment:
-        return comment["body"].startswith(f"{REPORT}{latest.key}:")
-
-    # The PR body only identifies the initial diff. Recover the last proposal
-    # from the recorded head, even when the original branch has been deleted.
-    head = pull["head"]["sha"]
-    if not re.fullmatch("[0-9a-f]{40}", head or ""):
+    # A checkpoint push can succeed even if the report update fails.
+    # Always compare the proposal at the closed PR's recorded head.
+    head = pull["head"].get("sha")
+    if not isinstance(head, str) or not re.fullmatch("[0-9a-f]{40}", head):
         raise ValueError("Invalid closed PR head")
     if sync.run("git", "cat-file", "-e", head, check=False).returncode:
         sync.git("fetch", "--no-tags", "origin", f"refs/pull/{pull['number']}/head")
@@ -255,7 +251,7 @@ def select_branch(base, start, latest):
     if not closed:
         return ReviewBranch(prefix)
 
-    # Reopening and closing an older PR makes its report the latest decision.
+    # Reopening and closing an older PR makes its final proposal the latest decision.
     last = max(closed, key=lambda p: (p.get("closed_at") or "", p["number"]))
     try:
         if closed_review_matches(last, start, latest):
