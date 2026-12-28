@@ -183,23 +183,42 @@ def fetch_tag(tag):
     return sync.git("rev-parse", "FETCH_HEAD^{commit}")
 
 
-def previous_proposal(parent, tag, upstream):
+def previous_proposal(parent, start, latest):
     state = json.loads(sync.git("show", f"{parent}:{CHECKPOINT}"))
     if (not isinstance(state, dict) or state.get("repository") != sync.UPSTREAM
             or not isinstance(state.get("tag"), str)
             or not re.fullmatch("[0-9a-f]{40}", str(state.get("commit")))):
         raise ValueError("Invalid proposed Actions checkpoint")
-    if sync.version(state["tag"]) > sync.version(tag):
+    if sync.version(state["tag"]) > sync.version(latest.tag):
         raise ValueError("Refusing to roll back an Actions review")
     # main() already resolved the latest remote tag. Re-fetch any older tag
     # even if the proposed object still exists in the local history.
-    actual = upstream if state["tag"] == tag else fetch_tag(state["tag"])
+    actual = latest.commit if state["tag"] == latest.tag else fetch_tag(state["tag"])
     if actual != state["commit"]:
         raise ValueError("Proposed upstream tag moved")
-    return state
+    diff = latest.diff if actual == latest.commit else actions_diff(start, actual)
+    return Proposal(state["tag"], actual, diff)
 
 
-def select_branch(base, prefix, latest):
+def closed_review_matches(pull, start, latest):
+    comment = bot_report(pull["number"])
+    if comment:
+        return comment["body"].startswith(f"{REPORT}{latest.key}:")
+
+    # The PR body only identifies the initial diff. Recover the last proposal
+    # from the recorded head, even when the original branch has been deleted.
+    head = pull["head"]["sha"]
+    if not re.fullmatch("[0-9a-f]{40}", head or ""):
+        raise ValueError("Invalid closed PR head")
+    if sync.run("git", "cat-file", "-e", head, check=False).returncode:
+        sync.git("fetch", "--no-tags", "origin", f"refs/pull/{pull['number']}/head")
+        if sync.git("rev-parse", "FETCH_HEAD") != head:
+            raise ValueError("Closed PR head changed")
+    return previous_proposal(head, start, latest).diff == latest.diff
+
+
+def select_branch(base, start, latest):
+    prefix = f"upstream-actions/{start[:12]}"
     active, closed = review_pulls(prefix)
     if len(active) > 1:
         numbers = ", ".join(f"#{p['number']}" for p in active)
@@ -215,10 +234,12 @@ def select_branch(base, prefix, latest):
 
     # Reopening and closing an older PR makes its report the latest decision.
     last = max(closed, key=lambda p: (p.get("closed_at") or "", p["number"]))
-    comment = bot_report(last["number"])
-    same = (comment["body"].startswith(f"{REPORT}{latest.key}:") if comment else
-            (last["body"] or "").startswith(f"{MARKER}{latest.key}:"))
-    if same:
+    try:
+        if closed_review_matches(last, start, latest):
+            return
+    except (ValueError, subprocess.CalledProcessError):
+        warn(f"閉じたPR #{last['number']} の最終差分を照合できません。"
+             f"自動更新を保留しました。{CHECKPOINT} と本家タグを確認してください。")
         return
     # A revert can restore this checkpoint. A merge during the run can
     # also leave us looking at a stale checkout, so verify dev first.
@@ -241,13 +262,11 @@ def prepare_branch(base, start, branch, latest):
         pull = branch.pull
         target = f"PR #{pull['number']}" if pull else branch.name
         try:
-            state = previous_proposal(parent, latest.tag, latest.commit)
+            proposed = previous_proposal(parent, start, latest)
         except (ValueError, subprocess.CalledProcessError):
             warn(f"{target} の確認記録と本家タグのコミットが一致しないか、照合できません。"
                  f"マージ前に {CHECKPOINT} を確認してください。")
             return
-        diff = latest.diff if state["commit"] == latest.commit else actions_diff(start, state["commit"])
-        proposed = Proposal(state["tag"], state["commit"], diff)
         if paths != CHECKPOINT or (pull and (not pull["draft"] or not still_draft(pull, parent))):
             # Audit the actual proposal, not a potentially newer upstream release.
             if not branch.comment or not branch.comment["body"].startswith(proposed.report_marker):
@@ -280,7 +299,7 @@ def review(previous, tag, upstream):
     base = sync.git("rev-parse", "HEAD")
     start = previous["commit"]
     latest = Proposal(tag, upstream, actions_diff(start, upstream))
-    branch = select_branch(base, f"upstream-actions/{start[:12]}", latest)
+    branch = select_branch(base, start, latest)
     if branch is None:
         return
     prepared = prepare_branch(base, start, branch, latest)

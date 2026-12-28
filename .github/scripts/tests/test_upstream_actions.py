@@ -317,6 +317,58 @@ class ActionsReviewTests(unittest.TestCase):
         self.assertEqual(len(self.pulls), 1)
         self.assertEqual(self.checkpoint()["commit"], self.second)
 
+    def close_updated_review_without_report(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        actions.review(self.state, "v1.0.2", self.second)
+        self.pulls[0]["state"] = "closed"
+        self.comments[1].clear()
+        self.writes.clear()
+        return self.pulls[0]["head"]["sha"]
+
+    def test_deleted_report_and_branch_do_not_duplicate_last_review_on_fresh_runner(self):
+        head = self.close_updated_review_without_report()
+        self.git("push", "origin", f"{head}:refs/pull/1/head")
+        self.git("push", "origin", "--delete", self.branch)
+        # A new checkout has neither the deleted branch nor the PR's final commit.
+        checkout = Path.cwd().parent / "fresh"
+        self.git("clone", "--no-local", "-b", "dev",
+                 self.git("remote", "get-url", "origin"), str(checkout))
+        os.chdir(checkout)
+        latest = actions.fetch_tag("v1.0.3")
+        self.assertNotEqual(actions.sync.run("git", "cat-file", "-e", head, check=False).returncode, 0)
+        with patch.object(actions, "analysis") as analyze:
+            actions.review(self.state, "v1.0.3", latest)
+            analyze.assert_not_called()
+        self.assertFalse(self.writes)
+        self.assertEqual(len(self.pulls), 1)
+
+    def test_deleted_report_does_not_hide_return_to_original_diff(self):
+        head = self.close_updated_review_without_report()
+        reverted = self.change_upstream_workflow("upstream </pre> change\n")
+        actions.review(self.state, "v1.0.4", reverted)
+        self.assertEqual(len(self.pulls), 2)
+        self.assertIn(reverted, self.comments[2][0]["body"])
+        self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
+        self.assertEqual(self.checkpoint("dev"), self.state)
+
+    def test_deleted_report_with_moved_tag_warns_and_leaves_review_untouched(self):
+        self.close_updated_review_without_report()
+        self.git("--git-dir", self.upstream, "tag", "-f", "v1.0.2", self.third)
+        with patch.object(actions, "warn") as warning:
+            actions.review(self.state, "v1.0.3", self.third)
+            warning.assert_called_once()
+            self.assertIn("PR #1", warning.call_args.args[0])
+        self.assertFalse(self.writes)
+
+    def test_deleted_report_rejects_mismatched_pull_ref(self):
+        head = self.close_updated_review_without_report()
+        self.git("push", "origin", f"{head}:refs/pull/1/head")
+        self.pulls[0]["head"]["sha"] = "a" * 40
+        with patch.object(actions, "warn") as warning:
+            actions.review(self.state, "v1.0.3", self.third)
+            warning.assert_called_once()
+        self.assertFalse(self.writes)
+
     def test_reverted_merge_resumes_from_restored_dev_checkpoint_on_new_diff(self):
         self.merge_first_review()
         self.git("revert", "-m", "1", "--no-edit", "HEAD")
