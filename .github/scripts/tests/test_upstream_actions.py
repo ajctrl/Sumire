@@ -1,3 +1,4 @@
+import copy
 import importlib.util
 import json
 import os
@@ -56,46 +57,71 @@ class ActionsReviewTests(unittest.TestCase):
         self.git("push", "origin", "dev")
         self.pulls = []
         self.writes = []
-        for context in (patch.object(actions.sync, "api", side_effect=self.list_pulls),
+        self.comments = {}
+        for context in (patch.object(actions.sync, "api", side_effect=self.api),
                         patch.object(actions, "publish", side_effect=self.publish),
                         patch.dict(os.environ, OPENAI_API_KEY="", GITHUB_STEP_SUMMARY="")):
             context.start()
             self.addCleanup(context.stop)
 
-    def list_pulls(self, endpoint):
-        self.assertIn("head=ajctrl:" + self.branch, endpoint)
-        if self.pulls:
-            self.pulls[0]["head"]["sha"] = self.git("rev-parse", "origin/" + self.branch)
-        return self.pulls
+    def api(self, endpoint):
+        path = endpoint.removeprefix(f"repos/{actions.REPO}/").split("?")[0]
+        if path == "pulls":
+            return copy.deepcopy(self.pulls[::-1])
+        if path.startswith("pulls/"):
+            pull = self.pulls[int(path.split("/")[1]) - 1]
+            pull["head"]["sha"] = self.git("rev-parse", "origin/" + pull["head"]["ref"])
+            return copy.deepcopy(pull)
+        if path.startswith("issues/"):
+            return copy.deepcopy(self.comments[int(path.split("/")[1])])
+        self.fail(endpoint)
 
     def publish(self, endpoint, data, method="POST"):
-        self.writes.append(method)
-        if method == "POST":
-            self.assertEqual(endpoint, "pulls")
-            self.assertEqual(data["head"], self.branch)
+        self.writes.append((method, endpoint))
+        if endpoint == "pulls":
+            self.assertEqual(method, "POST")
             self.assertTrue(data["draft"])
             self.assertEqual(data["base"], "dev")
-            self.pulls.append(dict(data, head={"repo": {"full_name": actions.REPO}},
-                                   user={"login": actions.BOT}, number=1, state="open", html_url="pr-url"))
+            number = len(self.pulls) + 1
+            self.comments[number] = []
+            head = dict(repo={"full_name": actions.REPO}, ref=data["head"],
+                        sha=self.git("rev-parse", "origin/" + data["head"]))
+            pull = dict(data, head=head, base={"ref": "dev"}, user={"login": actions.BOT},
+                        number=number, state="open", html_url="pr-url")
+            self.pulls.append(pull)
+            return copy.deepcopy(pull)
+        if method == "POST":
+            number = int(endpoint.split("/")[1])
+            self.assertEqual(endpoint, f"issues/{number}/comments")
+            comment = dict(data, id=100 + number, user={"login": actions.BOT})
+            self.comments[number].append(comment)
         else:
-            self.assertEqual(endpoint, "pulls/1")
-            self.pulls[0].update(data)
-        return self.pulls[0].copy()
+            self.assertEqual(method, "PATCH")
+            comment_id = int(endpoint.split("/")[-1])
+            self.assertEqual(endpoint, f"issues/comments/{comment_id}")
+            comment = next(c for c in self.comments[comment_id - 100] if c["id"] == comment_id)
+            self.assertEqual(comment["user"]["login"], actions.BOT)
+            comment.update(data)
+        return copy.deepcopy(comment)
+
+    def checkpoint(self, branch=None):
+        return json.loads(self.git("show", f"origin/{branch or self.branch}:{actions.CHECKPOINT}"))
 
     def test_cumulative_draft_and_no_workflow_or_app_installed(self):
         with patch.object(actions, "analysis", return_value="手動確認") as summary:
             actions.review(self.state, "v1.0.1", self.first)
             initial = self.git("rev-parse", "origin/" + self.branch)
-            self.assertIn("手動確認", self.pulls[0]["body"])
-            self.assertIn("&lt;/pre&gt;", self.pulls[0]["body"])
-            self.assertNotIn("application.kt", self.pulls[0]["body"])
+            self.assertIn("手動確認", self.comments[1][0]["body"])
+            self.assertIn("&lt;/pre&gt;", self.comments[1][0]["body"])
+            self.assertNotIn("application.kt", self.comments[1][0]["body"])
             actions.review(self.state, "v1.0.1", self.first)
-            self.assertEqual(self.writes, ["POST", "PATCH"])
+            self.assertEqual(self.writes, [("POST", "pulls"), ("POST", "issues/1/comments"),
+                                           ("PATCH", "issues/comments/101")])
             actions.review(self.state, "v1.0.2", self.second)
             head = self.git("rev-parse", "origin/" + self.branch)
             self.assertEqual(self.git("rev-parse", head + "^"), initial)
-            self.assertIn("deleted file mode", self.pulls[0]["body"])
-            self.assertIn("-original", self.pulls[0]["body"])
+            self.assertIn("deleted file mode", self.comments[1][0]["body"])
+            self.assertIn("-original", self.comments[1][0]["body"])
             self.assertEqual(len(self.pulls), 1)
             actions.review(self.state, "v1.0.3", self.third)
             self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
@@ -121,20 +147,101 @@ class ActionsReviewTests(unittest.TestCase):
         self.git("switch", "dev")
         actions.review(self.state, "v1.0.2", self.second)
         self.assertEqual(self.git("rev-parse", "origin/" + self.branch), manual)
-        self.assertEqual(self.writes, ["POST"])
+        self.assertEqual(self.writes, [("POST", "pulls"), ("POST", "issues/1/comments")])
 
     def test_pr_can_recover_after_analysis_failure(self):
         with patch.object(actions, "analysis", side_effect=RuntimeError("unavailable")):
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 actions.review(self.state, "v1.0.1", self.first)
-        self.assertEqual(self.writes, ["POST"])
+        self.assertEqual(self.writes, [("POST", "pulls"), ("POST", "issues/1/comments")])
         with patch.object(actions, "analysis", return_value="分析"):
             actions.review(self.state, "v1.0.1", self.first)
-        self.assertEqual(self.writes, ["POST", "PATCH"])
+        self.assertEqual(self.writes, [("POST", "pulls"), ("POST", "issues/1/comments"),
+                                           ("PATCH", "issues/comments/101")])
 
     def test_does_not_update_another_authors_pr(self):
         actions.review(self.state, "v1.0.1", self.first)
         self.pulls[0]["user"]["login"] = "other"
         with self.assertRaisesRegex(RuntimeError, "owner"):
             actions.review(self.state, "v1.0.2", self.second)
-        self.assertEqual(self.writes, ["POST"])
+        self.assertEqual(self.writes, [("POST", "pulls"), ("POST", "issues/1/comments")])
+
+    def test_ready_during_analysis_preserves_manual_body_and_stops_posting(self):
+        def take_over(*args):
+            self.pulls[0].update(title="custom title", body="manual note", draft=False)
+            return "obsolete analysis"
+
+        with patch.object(actions, "analysis", side_effect=take_over):
+            actions.review(self.state, "v1.0.1", self.first)
+        self.assertEqual(self.pulls[0]["body"], "manual note")
+        self.assertEqual(self.pulls[0]["title"], "custom title")
+        self.assertNotIn("obsolete analysis", self.comments[1][0]["body"])
+        self.assertEqual(len(self.writes), 2)
+
+    def test_draft_body_and_other_comments_survive_auto_updates(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.pulls[0]["body"] = "notes"
+        manual = dict(id=10, user={"login": "maintainer"}, body=actions.REPORT + "notes")
+        self.comments[1].insert(0, manual)
+        with patch.object(actions, "analysis", return_value="new analysis"):
+            actions.review(self.state, "v1.0.2", self.second)
+        self.assertEqual(self.pulls[0]["body"], "notes")
+        self.assertEqual(manual["body"], actions.REPORT + "notes")
+        self.assertIn("new analysis", self.comments[1][1]["body"])
+        self.assertEqual(len(self.comments[1]), 2)
+
+    def test_failed_report_update_then_revert_reconciles_actual_checkpoint(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        with patch.object(actions, "publish", side_effect=RuntimeError("PATCH failed")):
+            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
+                actions.review(self.state, "v1.0.2", self.second)
+        self.assertEqual(self.checkpoint()["commit"], self.second)
+        self.assertIn(self.first, self.comments[1][0]["body"])
+
+        self.git("switch", "upstream")
+        self.workflow.parent.mkdir(parents=True)
+        self.workflow.write_text("upstream </pre> change\n")
+        reverted = self.commit("revert previous workflow deletion")
+        self.git("switch", "dev")
+        actions.review(self.state, "v1.0.4", reverted)
+        self.assertEqual(self.checkpoint()["commit"], reverted)
+        self.assertIn(reverted, self.comments[1][0]["body"])
+        self.assertIn("v1.0.4", self.comments[1][0]["body"])
+        self.assertNotIn("deleted file mode", self.comments[1][0]["body"])
+
+    def test_failed_update_retries_report_only_for_identical_target(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        with patch.object(actions, "publish", side_effect=RuntimeError("PATCH failed")):
+            with self.assertRaisesRegex(RuntimeError, "PATCH failed"):
+                actions.review(self.state, "v1.0.2", self.second)
+        head = self.git("rev-parse", "origin/" + self.branch)
+        actions.review(self.state, "v1.0.3", self.third)
+        self.assertEqual(self.git("rev-parse", "origin/" + self.branch), head)
+        self.assertEqual(self.checkpoint()["commit"], self.second)
+        self.assertIn(self.second, self.comments[1][0]["body"])
+        self.assertIn("v1.0.2", self.comments[1][0]["body"])
+
+    def test_closed_deleted_branch_suppresses_only_last_reported_diff(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        self.pulls[0]["state"] = "closed"
+        self.git("push", "origin", "--delete", self.branch)
+        actions.review(self.state, "v1.0.1", self.first)
+        self.assertEqual(len(self.pulls), 1)
+        actions.review(self.state, "v1.0.2", self.second)
+        branch = self.pulls[1]["head"]["ref"]
+        self.assertNotEqual(branch, self.branch)
+        self.assertEqual(self.checkpoint(branch)["commit"], self.second)
+        self.assertIn("deleted file mode", self.comments[2][0]["body"])
+        self.assertIn("-original", self.comments[2][0]["body"])
+        actions.review(self.state, "v1.0.3", self.third)
+        self.assertEqual(len(self.pulls), 2)
+        self.assertEqual(len(self.comments[2]), 1)
+        self.assertEqual(self.git("rev-parse", "dev"), self.base)
+
+    def test_closed_branch_preserved_and_app_only_release_does_not_reopen(self):
+        actions.review(self.state, "v1.0.1", self.first)
+        actions.review(self.state, "v1.0.2", self.second)
+        self.pulls[0]["state"] = "closed"
+        actions.review(self.state, "v1.0.3", self.third)
+        self.assertEqual(len(self.pulls), 1)
+        self.assertEqual(self.checkpoint()["commit"], self.second)

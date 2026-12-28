@@ -18,6 +18,7 @@ CHECKPOINT = ".github/upstream-actions.json"
 REPO = "ajctrl/Sumire"
 BOT = "github-actions[bot]"
 MARKER = "<!-- sumire-actions-review:"
+REPORT = "<!-- sumire-actions-report:"
 
 
 def publish(endpoint, data, method="POST"):
@@ -74,13 +75,10 @@ def description(previous, tag, upstream, diff, key, summary=""):
     patch = html.escape(diff) or "本家で変更が取り消され、現在の差分はありません。"
     if len(patch) > 46000:
         patch = patch[:46000] + "\n… 省略。上記の git diff で全文を確認してください。"
-    return (f"{MARKER}{key}:{status} -->\n"
+    return (f"{REPORT}{key}:{tag}:{upstream}:{status} -->\n"
             f"## GitHub Actions の手動レビュー（{previous['tag']} → {tag}）\n\n"
             f"本家の [変更範囲](https://github.com/{sync.UPSTREAM}/compare/{start}...{upstream}) "
             "のうち、下記は両端の `.github` の差分です。アプリの同期は別途進みます。\n\n"
-            f"自動コミットは確認済み範囲の記録 `{CHECKPOINT}` だけです。"
-            "採用する変更をこのブランチに手動でコミットし、検証してから手動マージしてください。"
-            "採用しない場合も記録だけをマージすると、この範囲を確認済みにできます。\n\n"
             "### Codex による影響分析（参考）\n\n"
             f"<pre>{report}</pre>\n\n"
             f"### 本家の差分\n\n```sh\ngit fetch --no-tags https://github.com/{sync.UPSTREAM}.git "
@@ -89,68 +87,138 @@ def description(previous, tag, upstream, diff, key, summary=""):
             f"<details><summary>差分を表示</summary>\n\n<pre>{patch}</pre>\n\n</details>\n")
 
 
+def pages(endpoint):
+    page = 1
+    while True:
+        batch = sync.api(f"repos/{REPO}/{endpoint}&per_page=100&page={page}")
+        yield from batch
+        if len(batch) < 100:
+            return
+        page += 1
+
+
+def latest_pull(prefix):
+    # Closed PRs remain discoverable even after the branch has been deleted.
+    for pull in pages("pulls?base=dev&state=all&sort=created&direction=desc"):
+        if (re.fullmatch(re.escape(prefix) + r"(?:-after-[0-9]+)?", pull["head"]["ref"])
+                and (pull["head"]["repo"] or {}).get("full_name") == REPO):
+            if pull["user"]["login"] != BOT:
+                raise RuntimeError("Unexpected Actions review PR owner")
+            return pull
+
+
+def bot_report(number):
+    for comment in pages(f"issues/{number}/comments?sort=created"):
+        if comment["user"]["login"] == BOT and comment["body"].startswith(REPORT):
+            return comment
+
+
+def still_draft(pull, head):
+    current = sync.api(f"repos/{REPO}/pulls/{pull['number']}")
+    return (current["state"] == "open" and current["draft"] and
+            current["user"]["login"] == BOT and current["base"]["ref"] == "dev" and
+            current["head"]["ref"] == pull["head"]["ref"] and
+            current["head"]["sha"] == head and
+            (current["head"]["repo"] or {}).get("full_name") == REPO)
+
+
+def update_report(pull, head, comment, previous, tag, upstream, diff, key):
+    number = pull["number"]
+    if not still_draft(pull, head):
+        return
+    pending = description(previous, tag, upstream, diff, key)
+    if comment and comment["body"].startswith(f"{REPORT}{key}:{tag}:{upstream}:analyzed -->"):
+        return
+    if not comment:
+        comment = publish(f"issues/{number}/comments", {"body": pending})
+    elif comment["body"] != pending:
+        comment = publish(f"issues/comments/{comment['id']}", {"body": pending}, "PATCH")
+
+    # Only edit our own report. A maintainer can take over during analysis.
+    summary = analysis(previous["commit"], upstream, key) if diff else ""
+    if summary and still_draft(pull, head):
+        publish(f"issues/comments/{comment['id']}", {
+            "body": description(previous, tag, upstream, diff, key, summary)}, "PATCH")
+
+
+def actions_diff(start, end):
+    return sync.git("diff", "--no-ext-diff", "--no-renames", "--full-index", start, end, "--", ".github")
+
+
+def previous_proposal(parent, tag):
+    state = json.loads(sync.git("show", f"{parent}:{CHECKPOINT}"))
+    if (state["repository"] != sync.UPSTREAM or not re.fullmatch("[0-9a-f]{40}", state["commit"])):
+        raise ValueError("Invalid proposed Actions checkpoint")
+    if sync.version(state["tag"]) > sync.version(tag):
+        raise RuntimeError("Refusing to roll back an Actions review")
+    # Sibling releases may not contain the previously proposed commit.
+    if sync.run("git", "cat-file", "-e", state["commit"] + "^{commit}", check=False).returncode:
+        sync.git("fetch", "--no-tags", f"https://github.com/{sync.UPSTREAM}.git", f"refs/tags/{state['tag']}")
+        if sync.git("rev-parse", "FETCH_HEAD^{commit}") != state["commit"]:
+            raise ValueError("Proposed upstream tag moved")
+    return state
+
+
 def review(previous, tag, upstream):
     base = sync.git("rev-parse", "HEAD")
     start = previous["commit"]
-    branch = f"upstream-actions/{start[:12]}"
-    ref = f"refs/heads/{branch}"
-    diff = sync.git("diff", "--no-ext-diff", "--no-renames", start, upstream, "--", ".github")
-    remote = sync.git("ls-remote", "--heads", "origin", ref)
-    if not diff and not remote:
-        return
-    pulls = sync.api(f"repos/{REPO}/pulls?base=dev&head=ajctrl:{branch}&state=all")
-    pull = pulls[0] if pulls else None
-    if pull and (pull["user"]["login"] != BOT or pull["head"]["repo"]["full_name"] != REPO
-                 or not (pull["body"] or "").startswith(MARKER)):
-        raise RuntimeError("Unexpected Actions review PR owner or body")
-    if pull and (pull["state"] != "open" or not pull["draft"]):
-        print(f"::warning::Actions review under manual control: {pull['html_url']}")
+    prefix = f"upstream-actions/{start[:12]}"
+    diff = actions_diff(start, upstream)
+    key = hashlib.sha256(diff.encode()).hexdigest()
+    pull = latest_pull(prefix)
+    comment = bot_report(pull["number"]) if pull else None
+    branch = prefix
+    if pull:
+        branch = pull["head"]["ref"]
+        if pull["state"] == "closed":
+            # Never reuse a closed branch or advance the reviewed boundary on close.
+            same = (comment["body"].startswith(f"{REPORT}{key}:") if comment else
+                    (pull["body"] or "").startswith(f"{MARKER}{key}:"))
+            if pull.get("merged_at") or same or not diff:
+                return
+            branch = f"{prefix}-after-{pull['number']}"
+            pull = comment = None
+        elif not pull["draft"]:
+            return
+    if not diff and not pull:
         return
 
-    key = hashlib.sha256(diff.encode()).hexdigest()
-    fetched_upstream = upstream
-    same_diff = pull and pull["body"].startswith(f"{MARKER}{key}:")
+    ref = f"refs/heads/{branch}"
     parent = base
     proposed = None
-    if remote:
+    if sync.git("ls-remote", "--heads", "origin", ref):
         sync.git("fetch", "--no-tags", "origin", ref)
         parent = sync.git("rev-parse", "FETCH_HEAD")
         paths = sync.git("diff", "--name-only", f"{base}...{parent}")
-        if paths != CHECKPOINT or (pull and pull["head"]["sha"] != parent):
+        if paths != CHECKPOINT or (pull and not still_draft(pull, parent)):
             print("::warning::Actions review branch has manual changes. Leaving it untouched.")
             return
-        proposed = json.loads(sync.git("show", f"{parent}:{CHECKPOINT}"))
-        if (proposed["repository"] != sync.UPSTREAM or
-                not re.fullmatch("[0-9a-f]{40}", proposed["commit"])):
-            raise ValueError("Invalid proposed Actions checkpoint")
-        if sync.version(proposed["tag"]) > sync.version(tag):
-            raise RuntimeError("Refusing to roll back an Actions review")
-        # App-only releases need no push, even on divergent upstream histories.
-        if same_diff:
+        proposed = previous_proposal(parent, tag)
+        # A push and a comment update can fail independently. Compare actual
+        # upstream trees, never use the displayed report as the proposed state.
+        if actions_diff(start, proposed["commit"]) == diff:
             tag, upstream = proposed["tag"], proposed["commit"]
     elif pull:
         raise RuntimeError("Missing Actions review branch")
 
+    head = parent
     if not proposed or proposed["commit"] != upstream:
         head = checkpoint_commit(parent, tag, upstream)
         sync.git("push", "origin", f"{head}:{ref}")
 
-    title = f"GitHub Actions の手動レビュー（{previous['tag']} → {tag}）"
-    body = description(previous, tag, upstream, diff, key)
     if not pull:
-        pull = publish("pulls", dict(title=title, body=body, base="dev", head=branch, draft=True))
-    elif not same_diff:
-        publish(f"pulls/{pull['number']}", dict(title=title, body=body), "PATCH")
+        body = (f"{MARKER}{key}:created -->\n"
+                "本家の差分と Codex の分析はこのPRの自動コメントにあります。"
+                f"マージ前にコメントの対象と `{CHECKPOINT}` のタグ・コミットが一致することを確認してください。\n\n"
+                "採用する変更をこのブランチに手動で追加し、検証後にマージしてください。"
+                "採用しない場合も記録だけをマージすると、この範囲を確認済みにできます。")
+        pull = publish("pulls", dict(title=f"GitHub Actions の手動レビュー（{previous['tag']} 以降）",
+                                     body=body, base="dev", head=branch, draft=True))
     print(f"::notice::Manual Actions review: {pull['html_url']}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
             stream.write(f"## GitHub Actions の手動レビュー\n\n{pull['html_url']}\n")
-    if diff and not pull["body"].startswith(f"{MARKER}{key}:analyzed"):
-        # Publish the raw diff first. Analysis is advisory and can be retried.
-        summary = analysis(start, fetched_upstream, key)
-        if summary:
-            publish(f"pulls/{pull['number']}", {
-                "body": description(previous, tag, upstream, diff, key, summary)}, "PATCH")
+    update_report(pull, head, comment, previous, tag, upstream, diff, key)
 
 
 def main():
