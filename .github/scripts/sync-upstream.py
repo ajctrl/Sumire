@@ -131,7 +131,9 @@ def merge_upstream(upstream, explicit_base=None):
                  original, "--", "HEAD", target, check=False)
     if merged.returncode not in (0, 1):
         merged.check_returncode()
-    return merged, git("diff", "--name-only", "--diff-filter=U").splitlines()
+    # -z preserves literal names, including Japanese text and whitespace.
+    paths = subprocess.check_output(["git", "diff", "--name-only", "--diff-filter=U", "-z"])
+    return merged, [os.fsdecode(path) for path in paths.split(b"\0") if path]
 
 
 def prepare_conflicts(conflicts):
@@ -139,7 +141,8 @@ def prepare_conflicts(conflicts):
     prepared = []
     for path in conflicts:
         file = Path(path)
-        modes = git("ls-files", "--stage", "--", path).splitlines()
+        stages = git("--literal-pathspecs", "ls-files", "--stage", "-z", "--", path)
+        modes = stages.split("\0")[:-1]
         if (len(modes) not in (2, 3) or
                 {line.split()[2] for line in modes} not in ({"1", "2", "3"}, {"2", "3"}) or
                 any(line.split()[0] not in ("100644", "100755") for line in modes)
@@ -234,7 +237,7 @@ def prepare(context):
                 name, upstream_code = release_versions.version_info(git("show", f"{upstream}:{VERSION_FILE}"))
                 Path(VERSION_FILE).write_text(release_versions.replace_version_info(
                     Path(VERSION_FILE).read_text(), name, max(upstream_code, fork_code + 1)))
-                git("add", "--all", "--", *changed, VERSION_FILE)
+                git("--literal-pathspecs", "add", "--all", "--", *changed, VERSION_FILE)
             if git("diff", "HEAD", "--", *PROTECTED):
                 raise conflict_resolver.policy.ReviewRequired("Update changes fork automation; manual review required")
             run("python3", ".github/scripts/check-fork-invariants.py")

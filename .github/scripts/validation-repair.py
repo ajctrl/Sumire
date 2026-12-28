@@ -191,7 +191,7 @@ def resume(sync, run_id, context):
             raise sync.conflict_resolver.policy.ReviewRequired(f"Validation repair stopped: {error}") from error
         if not changed or (not sync.git("diff", "--stat") and not sync.git("ls-files", "--others", "--exclude-standard")):
             raise sync.conflict_resolver.policy.ReviewRequired(f"Repair made no changes. Logs: {url}")
-        sync.git("add", "--all", "--", *changed)
+        sync.git("--literal-pathspecs", "add", "--all", "--", *changed)
         if sync.git("diff", "--cached", "--", ".github"):
             raise sync.conflict_resolver.policy.ReviewRequired("Validation repair changes automation")
         if Path(sync.STATE).read_text() != sync.git("show", f"{head}:{sync.STATE}") + "\n":

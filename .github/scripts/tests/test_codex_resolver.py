@@ -84,6 +84,47 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(data["max_output_tokens"], 128000)
                 self.assertFalse(data["store"])
 
+    def test_large_investigation_and_failure_logs_can_be_read_separately(self):
+        failures = [{"log": "失敗" * 12000}]
+        transcript = [{"type": "function_call_output", "output": "調査" * 12000}]
+        payload = dict(self.payload, input=json.dumps({"whole_update": {"failures": failures}}))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prompt = bridge.worker_prompt(root, payload, "direct-update", transcript)
+            self.assertLess(len(prompt), 1000)
+            folder = root / ".github/sumire-review-input"
+            self.assertIn("investigation.jsonl", prompt)
+            self.assertEqual(json.loads((folder / "failures.json").read_text()), failures)
+            self.assertEqual([json.loads(line) for line in (folder / "investigation.jsonl").read_text().splitlines()],
+                             transcript)
+
+    def test_budget_pause_saves_last_tool_result_without_repeating_resumed_prompts(self):
+        key, _ = self.resolver._session("complete update", self.payload)
+        self.gateway.progress_key = key
+        first = {"type": "function_call_output", "call_id": "one", "output": "first result"}
+        latest = {"type": "function_call_output", "call_id": "two", "output": "last result"}
+        with patch.object(self.resolver, "request", side_effect=[
+                {"input_tokens": 98400}, self.answer(100000), {"input_tokens": 102000}]) as send:
+            self.gateway.exchange({"input": [first]})
+            # Normal rounds have one reservation, one settlement and one history save.
+            self.assertEqual(self.resolver.state.data["revision"], 3)
+            with self.assertRaises(bridge.BudgetPaused):
+                self.gateway.exchange({"input": [first, latest]})
+            self.assertEqual([c.args[0] for c in send.call_args_list],
+                             ["responses/input_tokens", "responses", "responses/input_tokens"])
+        for _ in range(2):
+            resumed = bridge.Resolver()
+            _, progress = resumed._session("complete update", self.payload)
+            self.assertEqual(progress["transcript"], [first, latest])
+            self.assertEqual(resumed.state.data["used_tokens"], 100000)
+            self.assertFalse(resumed.state.data["pending"])
+            with tempfile.TemporaryDirectory() as directory:
+                prompt = bridge.worker_prompt(Path(directory), self.payload, "complete update", progress["transcript"])
+            self.assertEqual(prompt.count("last result"), 1)
+            with patch.object(resumed, "request", return_value={"input_tokens": 102000}):
+                with self.assertRaises(bridge.BudgetPaused):
+                    resumed.generate({"input": [{"role": "user", "content": prompt}]}, key)
+
     def test_daily_exhaustion_blocks_generation_and_unknown_response_keeps_reservation(self):
         with patch.object(self.resolver, "request", side_effect=[
                 {"input_tokens": 100}, RuntimeError("connection lost")]):
@@ -190,8 +231,11 @@ class GatewayTests(unittest.TestCase):
                 self.assertIn("earlier", kwargs["input"])
                 self.assertEqual((workspace / "Feature.kt").read_text(), "saved edit")
                 (workspace / "Other.kt").write_text("new edit")
-                self.resolver.state.remember(key, self.resolver.task, transcript=["latest"])
-                gateway.failure = bridge.BudgetPaused("Daily allowance reached")
+                self.resolver.state.data["used_tokens"] = self.resolver.limit
+                with patch.object(self.resolver, "request", return_value={"input_tokens": 100}):
+                    with self.assertRaises(bridge.BudgetPaused) as pause:
+                        self.resolver.generate({"input": ["latest"]}, key)
+                    gateway.failure = pause.exception
                 return Mock(returncode=1)
             return Mock(returncode=0)
 
@@ -206,7 +250,7 @@ class GatewayTests(unittest.TestCase):
             gateway.shutdown.assert_called_once()
             gateway.server_close.assert_called_once()
             saved = json.loads(self.resolver.state.file.read_text())["repairs"][key]
-            self.assertEqual(saved["transcript"], ["latest"])
+            self.assertEqual(saved["transcript"], ["earlier", "latest"])
             self.assertEqual(saved["edits"]["Feature.kt"], restored["Feature.kt"])
             self.assertEqual(saved["edits"]["Other.kt"]["text"], "new edit")
             self.assertEqual((source / "Feature.kt").read_text(), "source context")

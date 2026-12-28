@@ -115,6 +115,25 @@ class UpdateResolver(ABC):
             raise BudgetPaused("Daily allowance reached; saved repairs can be resumed after UTC 00:00")
         return allowance, model_limit
 
+    def _remember_investigation(self, key, inputs):
+        if not key:
+            return
+        saved = self.state.data["repairs"].get(key, {})
+        # Each CLI round repeats the session so far. A resumed user prompt also
+        # contains the prior investigation. Keep a single flat list of evidence.
+        transcript = []
+        seen = set()
+        for batch in (saved.get("transcript", []), inputs):
+            for item in batch if isinstance(batch, list) else [batch]:
+                if isinstance(item, dict) and (item.get("role") in ("user", "developer", "system")
+                                               or item.get("type") == "reasoning"):
+                    continue
+                identity = json.dumps(item, ensure_ascii=False, sort_keys=True)
+                if identity not in seen:
+                    seen.add(identity)
+                    transcript.append(item)
+        self.state.remember(key, self.task, transcript=transcript, edits=saved.get("edits", {}))
+
     def generate(self, payload, progress_key=None):
         """Account for one CLI tool round before returning the response to the gateway."""
         # Override CLI settings before counting so both requests use the same model.
@@ -125,18 +144,19 @@ class UpdateResolver(ABC):
         count = self.request("responses/input_tokens", counted)["input_tokens"]
         if type(count) is not int or count <= 0:
             raise RuntimeError("Invalid Codex input token count")
-        output, model_limit = self.output_allowance(count)
-        reservation = self.reserve(count + output + TOKEN_MARGIN)
+        try:
+            output, model_limit = self.output_allowance(count)
+            reservation = self.reserve(count + output + TOKEN_MARGIN)
+        except BudgetPaused:
+            # The CLI has already run the last tools, even without a generation.
+            self._remember_investigation(progress_key, payload.get("input", []))
+            raise
         payload["max_output_tokens"] = output
         answer = self.request("responses", payload)
         self.state.settle(reservation, answer)
         # Persist usage even if saving the larger transcript fails.
         self.state.save()
-        if progress_key:
-            checkpoint = dict(self.state.data["repairs"].get(progress_key, {}))
-            checkpoint.pop("task", None)
-            checkpoint["transcript"] = payload.get("input", [])
-            self.state.remember(progress_key, self.task, **checkpoint)
+        self._remember_investigation(progress_key, payload.get("input", []))
         if answer.get("status") != "completed":
             if ((answer.get("incomplete_details") or {}).get("reason") == "max_output_tokens"
                     and output < model_limit):

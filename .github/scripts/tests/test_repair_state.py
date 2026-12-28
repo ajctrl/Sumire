@@ -146,6 +146,37 @@ class StateTests(unittest.TestCase):
                 current.reserve(9000, 10000)
         self.assertEqual(sum(json.loads(current.file.read_text())["pending"].values()), 9000)
 
+    def test_checkpoint_trims_old_history_before_losing_edits_or_budget(self):
+        current = state.RepairState()
+        current.data["used_tokens"] = 123
+        current.reserve(2000, 10000)
+        edits = {"資料.md": {"text": "修正済み\n", "executable": False}}
+        latest = [{"call_id": "new", "output": "確認済み\n"}, {"output": "last"}]
+        current.remember("review", "app", edits=edits, transcript=[])
+        current.remember("other", "actions", transcript=["old analysis" * 100])
+        current.remember("pending", "app", failed_run="42")
+        with patch.object(state, "MAX_CHECKPOINT_BYTES", 700):
+            current.remember("review", "app", edits=edits, transcript=["古い調査" * 100] + latest)
+            self.assertLessEqual(current.file.stat().st_size, state.MAX_CHECKPOINT_BYTES)
+        restored = state.RepairState()
+        self.assertEqual(restored.remaining(10000), 7877)
+        self.assertEqual(restored.data["repairs"]["pending"]["failed_run"], "42")
+        self.assertEqual(restored.data["repairs"]["review"]["edits"], edits)
+        self.assertEqual(restored.data["repairs"]["review"]["transcript"], latest)
+        self.assertEqual(restored.data["repairs"]["other"]["transcript"], [])
+
+    def test_oversize_mandatory_data_cannot_replace_a_restorable_checkpoint(self):
+        current = state.RepairState()
+        current.reserve(2000, 10000)
+        before = current.file.read_bytes()
+        current.remote = True
+        with patch.object(state, "MAX_CHECKPOINT_BYTES", 500), patch.object(state.subprocess, "run") as upload:
+            with self.assertRaisesRegex(ValueError, "restore limit"):
+                current.remember("app", "app", edits={"file": {"text": "大" * 500, "executable": False}})
+            upload.assert_not_called()
+        self.assertEqual(current.file.read_bytes(), before)
+        self.assertEqual(state.RepairState().remaining(10000), 8000)
+
     def test_checkpoint_slots_keep_last_good_state_during_interrupted_upload(self):
         sdk = self.root / "sdk.cjs"
         inventory = self.root / "artifacts.json"

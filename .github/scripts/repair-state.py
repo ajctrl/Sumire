@@ -14,6 +14,7 @@ import zipfile
 
 # This producer never executes update-branch code, including Gradle or tests.
 TRUSTED_WORKFLOW = ".github/workflows/prepare-upstream-sync.yml"
+MAX_CHECKPOINT_BYTES = 16_000_000
 ARTIFACT = re.compile(r"sumire-repair-state-v1-(\d+)-(\d+)-[01]$")
 
 
@@ -83,11 +84,43 @@ def restore_remote():
                                 check=True, capture_output=True)
         with zipfile.ZipFile(io.BytesIO(result.stdout)) as archive:
             entry = archive.getinfo("repair-state.json")
-            if entry.file_size > 16_000_000:
+            if entry.file_size > MAX_CHECKPOINT_BYTES:
                 raise ValueError("Repair checkpoint is too large")
             restored.append(validate(json.loads(archive.read(entry))))
         newest = artifact["created_at"]
     return max(restored, key=lambda s: s["revision"]) if restored else None
+
+
+def checkpoint_bytes(data):
+    """Keep the newest investigation that fits alongside all edits and charges."""
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    result = encode(data) + b"\n"
+    if len(result) <= MAX_CHECKPOINT_BYTES:
+        return result
+
+    # Only trim transcripts. Never publish an artifact that restore_remote
+    # would reject, or discard an edit, reservation or validation run ID.
+    histories = []
+    for record in data["repairs"].values():
+        if record.get("transcript"):
+            histories.append((record, record["transcript"]))
+            record["transcript"] = []
+    remaining = MAX_CHECKPOINT_BYTES - len(encode(data)) - 1
+    if remaining < 0:
+        raise ValueError("Repair checkpoint exceeds restore limit even without transcripts")
+    print("::warning::Repair checkpoint reached its size limit. Retaining the newest investigation entries that fit.")
+    for record, items in reversed(histories):
+        kept = record["transcript"]
+        for item in reversed(items if isinstance(items, list) else [items]):
+            cost = len(encode(item)) + bool(kept)  # comma between items
+            if cost > remaining:
+                break
+            kept.append(item)
+            remaining -= cost
+        kept.reverse()
+    return encode(data) + b"\n"
 
 
 class RepairState:
@@ -109,7 +142,7 @@ class RepairState:
         self.data["revision"] += 1
         self.file.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.file.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self.data, ensure_ascii=False) + "\n")
+        temporary.write_bytes(checkpoint_bytes(self.data))
         temporary.replace(self.file)
         if self.remote:
             helper = Path(__file__).with_name("save-repair-state.cjs")
@@ -164,6 +197,8 @@ class RepairState:
         return key, self.data["repairs"].get(key, {})
 
     def remember(self, key, task, **values):
+        # Insertion order determines which investigation to retain first.
+        self.data["repairs"].pop(key, None)
         self.data["repairs"][key] = dict(task=task, **values)
         self.save()
 

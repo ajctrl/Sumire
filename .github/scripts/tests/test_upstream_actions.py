@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -169,6 +170,28 @@ class ActionsReviewTests(unittest.TestCase):
     def test_unchanged_actions_skip_pr(self):
         actions.review(self.state, "v1.0.1", self.start)
         self.assertFalse(self.pulls)
+
+    def test_mixed_encodings_use_raw_patch_for_identity_and_readable_text_for_display(self):
+        self.git("switch", "upstream")
+        self.workflow.parent.mkdir(parents=True, exist_ok=True)
+        self.workflow.write_text("署名手順\n", encoding="utf-8")
+        Path(".github/notes.txt").write_bytes("日本語 </pre>\n".encode("shift_jis"))
+        Path(".github/other.txt").write_bytes(b"broken \x81\n")
+        target = self.commit("mixed encodings")
+        self.git("switch", "dev")
+        raw = subprocess.check_output(["git", "diff", "--no-renames", "--full-index",
+                                       self.start, target, "--", ".github"])
+        with patch.object(actions, "analysis", return_value="確認") as analyze:
+            actions.review(self.state, "v1.0.4", target)
+            actions.review(self.state, "v1.0.4", target)
+            analyze.assert_called_once()
+        body = self.comments[1][0]["body"]
+        self.assertIn(hashlib.sha256(raw).hexdigest(), body)
+        self.assertIn("+署名手順", body)
+        self.assertIn("+日本語 &lt;/pre&gt;", body)
+        self.assertIn(r"+broken \x81", body)
+        self.assertEqual(len(self.pulls), 1)
+        self.assertEqual(self.checkpoint()["commit"], target)
 
     def test_analysis_tracks_fork_automation_but_ignores_app_sync(self):
         with patch.object(actions, "analysis", side_effect=["old summary", "new summary"]) as analyze:

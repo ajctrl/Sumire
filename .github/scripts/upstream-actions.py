@@ -30,7 +30,7 @@ class Proposal:
         self.tag = tag
         self.commit = commit
         self.diff = diff
-        self.key = hashlib.sha256(diff.encode()).hexdigest()
+        self.key = hashlib.sha256(diff).hexdigest()
         self.report_marker = f"{REPORT}{self.key}:{tag}:{commit}:"
 
 
@@ -96,12 +96,26 @@ def automation_key():
     return hashlib.sha256(b"\0".join(relevant)).hexdigest()
 
 
+def display_diff(diff):
+    # A patch can mix UTF-8, Shift_JIS and other encodings across files.
+    try:
+        return diff.decode("utf-8")
+    except UnicodeDecodeError:
+        lines = []
+        for line in diff.split(b"\n"):
+            try:
+                lines.append(line.decode("utf-8"))
+            except UnicodeDecodeError:
+                lines.append(line.decode("cp932", errors="backslashreplace"))
+        return "※ UTF-8 以外の行は CP932 として表示しています。元の差分も確認してください。\n" + "\n".join(lines)
+
+
 def description(previous, proposal, summary="", *, automation=None):
     start = previous["commit"]
     tag, upstream = proposal.tag, proposal.commit
     status = f"analyzed:{automation}" if summary else "pending"
     report = html.escape(summary[:3000], quote=False) or "未取得。下記の差分を確認してください。"
-    patch = html.escape(proposal.diff) or "本家で変更が取り消され、現在の差分はありません。"
+    patch = html.escape(display_diff(proposal.diff)) or "本家で変更が取り消され、現在の差分はありません。"
     if len(patch) > 46000:
         patch = patch[:46000] + "\n… 省略。上記の git diff で全文を確認してください。"
     return (f"{proposal.report_marker}{status} -->\n"
@@ -185,7 +199,8 @@ def update_report(pull, head, comment, previous, proposal):
 
 
 def actions_diff(start, end):
-    return sync.git("diff", "--no-ext-diff", "--no-renames", "--full-index", start, end, "--", ".github")
+    return subprocess.check_output(["git", "diff", "--no-ext-diff", "--no-renames", "--full-index",
+                                    start, end, "--", ".github"])
 
 
 def fetch_tag(tag):

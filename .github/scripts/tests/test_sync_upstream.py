@@ -162,6 +162,32 @@ class MergeTests(MergeFixture):
         for path in paths:
             self.assertEqual(path.read_text(), "combined prose\n")
 
+    def test_japanese_conflict_names_reach_codex_and_are_staged_literally(self):
+        paths = ["docs/Sumire-Sync連携仕様書.md", "docs/仕様 [確認]\t用.md"]
+        os.chdir(self.root / "upstream")
+        for path in paths:
+            Path(path).write_text("upstream\n")
+        self.commit("add upstream guides")
+        self.git("tag", "-f", "v1.7.129")
+        os.chdir(self.root / "fork")
+        self.git("config", "core.quotePath", "true")
+        for path in paths:
+            Path(path).write_text("fork\n")
+        self.commit("add fork guides")
+        self.git("push", "origin", "dev")
+        edits = {path: {"text": "merged\n", "executable": False} for path in paths}
+        answer = {"completed": True, "requires_review": False, "edits": edits}
+        with patch.dict(os.environ, OPENAI_API_KEY="test", OPENAI_BUDGET_FILE=str(self.root / "ledger")), \
+                patch.object(sync.conflict_resolver.Resolver, "complete",
+                             side_effect=[answer, {"requires_review": False}]) as complete:
+            self.invoke()
+        self.record_review.assert_not_called()
+        edit, review = complete.call_args_list
+        self.assertCountEqual(json.loads(edit.args[0]["input"])["conflicts"], paths)
+        self.assertEqual(review.args[1], "complete update")
+        for path in paths:
+            self.assertEqual(self.git("show", f"HEAD:{path}"), "merged")
+
     def test_merge_preserves_fork_and_ancestry_and_retry(self):
         self.invoke()
         first = self.git("rev-parse", "HEAD")
