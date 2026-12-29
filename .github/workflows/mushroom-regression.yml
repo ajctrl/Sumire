@@ -38,7 +38,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v4
       - name: Install compile SDK
-        run: sdkmanager "platforms;android-37.0"
+        run: sdkmanager "platforms;android-37.0" "ndk;29.0.14206865" "cmake;3.22.1"
       - uses: actions/cache/restore@v5
         id: gradle_cache
         with:
@@ -77,9 +77,7 @@ jobs:
             --tests '*SettingsBackupRepositoryTest' \
             :app:assembleLiteStandardDebug \
             :app:assembleLiteStandardDebugAndroidTest \
-            --max-workers=2 \
-            -Dorg.gradle.jvmargs='-Xmx2g -Dfile.encoding=UTF-8' \
-            -Pkotlin.compiler.execution.strategy=in-process
+            --max-workers=2 --no-daemon
       - name: Save successful compilation before device tests
         if: steps.gradle_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
@@ -95,7 +93,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Test Mushroom round trips on Android 15
-        timeout-minutes: 12
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -115,7 +113,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: |
             bash -c 'set -euo pipefail; export IME_EMULATOR_LOG_DIR="$RUNNER_TEMP/mushroom-emulator"; source .github/scripts/ime-emulator-common.sh; ime_emulator_prepare'
-            ./gradlew -I "$RUNNER_TEMP/mushroom.init.gradle" -x :app:generateMozcSegmenterData :app:connectedLiteStandardDebugAndroidTest --max-workers=2 -Dorg.gradle.jvmargs='-Xmx2g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -Pandroid.testInstrumentationRunnerArguments.package=com.kazumaproject.markdownhelperkeyboard.mushroom
+            ./gradlew -I "$RUNNER_TEMP/mushroom.init.gradle" -x :app:generateMozcSegmenterData :app:connectedLiteStandardDebugAndroidTest --max-workers=2 --no-daemon -Pandroid.testInstrumentationRunnerArguments.package=com.kazumaproject.markdownhelperkeyboard.mushroom
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v7
