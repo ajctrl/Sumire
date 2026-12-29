@@ -2492,7 +2492,9 @@ abstract class BuildHostConverterNativeTask extends DefaultTask {
         }
         def kanaSources = ["kana_typo_neon.cpp", "kana_typo_jni.cpp"].collect { new File(srcDir, it).absolutePath }
         execOperations.exec { spec ->
-            spec.commandLine(args + kanaSources + ["-o", kanaTypoLibrary.get().asFile.absolutePath])
+            // Only the local JVM test library may target the host CPU. Keep Android ABIs portable.
+            def hostFlags = System.getProperty("os.arch") in ["amd64", "x86_64"] ? ["-march=native"] : []
+            spec.commandLine(args + hostFlags + kanaSources + ["-o", kanaTypoLibrary.get().asFile.absolutePath])
         }
     }
 }

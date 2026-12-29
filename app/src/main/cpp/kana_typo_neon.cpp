@@ -5,6 +5,10 @@
 #include <cstdio>
 #include <cstring>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define KTV4_USE_NEON 1
@@ -357,7 +361,49 @@ void quantizedLinearMatMulFallback(
     const float* __restrict bias = lin.bias.data();
 
     uint32_t o = 0;
-#if KTV4_USE_NEON
+#if defined(__AVX2__)
+    // Widen signed bytes before multiply-add to avoid saturating 16-bit sums.
+    auto load16 = [](const int8_t* ptr) {
+        return _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr)));
+    };
+    for (; o + 2 <= out_dim; o += 2) {
+        const int8_t* w = w_base + static_cast<size_t>(o) * in_dim;
+        uint32_t t = 0;
+        for (; t + 4 <= seq_len; t += 4) {
+            const int8_t* x = x_q + static_cast<size_t>(t) * in_dim;
+            __m256i acc[4][2] = {};
+            uint32_t i = 0;
+            for (; i + 16 <= in_dim; i += 16) {
+                const __m256i w0 = load16(w + i);
+                const __m256i w1 = load16(w + in_dim + i);
+                for (int j = 0; j < 4; ++j) {
+                    const __m256i v = load16(x + j * in_dim + i);
+                    acc[j][0] = _mm256_add_epi32(acc[j][0], _mm256_madd_epi16(v, w0));
+                    acc[j][1] = _mm256_add_epi32(acc[j][1], _mm256_madd_epi16(v, w1));
+                }
+            }
+            for (int j = 0; j < 4; ++j) {
+                for (int k = 0; k < 2; ++k) {
+                    const __m256i v = acc[j][k];
+                    __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+                    sum = _mm_add_epi32(sum, _mm_srli_si128(sum, 8));
+                    sum = _mm_add_epi32(sum, _mm_srli_si128(sum, 4));
+                    int32_t value = _mm_cvtsi128_si32(sum);
+                    for (uint32_t r = i; r < in_dim; ++r) value += x[j * in_dim + r] * w[k * in_dim + r];
+                    y[static_cast<size_t>(t + j) * out_dim + o + k] =
+                        static_cast<float>(value) * scales[o + k] * x_scales[t + j] + bias[o + k];
+                }
+            }
+        }
+        for (; t < seq_len; ++t) {
+            for (int k = 0; k < 2; ++k) {
+                const int32_t value = dotInt8Fallback(x_q + static_cast<size_t>(t) * in_dim, w + k * in_dim, in_dim);
+                y[static_cast<size_t>(t) * out_dim + o + k] =
+                    static_cast<float>(value) * scales[o + k] * x_scales[t] + bias[o + k];
+            }
+        }
+    }
+#elif KTV4_USE_NEON
     // Weight-stationary ARMv8.0-A fallback (2 output rows x 2 tokens)
     for (; o + 2 <= out_dim; o += 2) {
         const int8_t* __restrict w0 = w_base + static_cast<size_t>(o) * in_dim;
