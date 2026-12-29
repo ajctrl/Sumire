@@ -83,7 +83,7 @@ def failure(repo, run_id):
         page += 1
     if not any(j["name"] == "prepare" and j["conclusion"] == "success" for j in jobs):
         return None
-    failed = [j for j in jobs if j["name"].startswith(("validate /", "mushroom /", "zenz /"))
+    failed = [j for j in jobs if j["name"].startswith(("validate /", "mushroom /", "nazuna /"))
               and j["conclusion"] in ("failure", "timed_out")]
     if not failed:
         return None  # Merge, signing, publication and infrastructure setup are not code repairs.

@@ -364,8 +364,8 @@ def prepare(context):
                 f"Upstream: `{upstream}`\nBase: `{base}`\n\n"
                 "The Validate and publish upstream update workflow runs the Lite debug build, all app unit tests, "
                 "Lint and fork invariant checks before merging this exact revision. "
-                "Full debug build, unit tests, Lint, dictionary checks, Mushroom device regression and all Zenz "
-                "performance phases also run before merging. Failed validation starts a separate bounded repair run.\n\n"
+                "Full debug build, unit tests, Lint, dictionary checks, Mushroom device regression and Nazuna "
+                "APK and emulator checks also run before merging. Failed validation starts a separate bounded repair run.\n\n"
                 "Use a merge commit to preserve upstream ancestry.\n")
         with tempfile.NamedTemporaryFile(mode="w", suffix=".md") as file:
             file.write(body)

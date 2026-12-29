@@ -53,6 +53,14 @@ class ProvenanceTests(unittest.TestCase):
         with patch.object(repair, "api", side_effect=self.api), patch.object(repair, "raw", side_effect=self.raw):
             return repair.failure(self.repo, "20")
 
+    def test_nazuna_build_and_device_failures_are_repairable(self):
+        for name in ("nazuna / unit-and-build", "nazuna / nazuna-emulator-test"):
+            with self.subTest(job=name):
+                self.jobs[1]["name"] = name
+                plan, evidence = self.load()
+                self.assertEqual(plan, self.plan)
+                self.assertEqual([item["job"] for item in evidence], [name])
+
     def test_only_trusted_preparation_supplies_candidate(self):
         plan, logs = self.load()
         self.assertEqual(plan, self.plan)
