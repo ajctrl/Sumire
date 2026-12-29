@@ -287,7 +287,7 @@ internal class KeyVibrationFeedbackController(
         ): SystemKeyVibrationSnapshot {
             val appCtx = context.applicationContext ?: context
             val hasVibrator = runCatching {
-                if (sdkInt >= Build.VERSION_CODES.S) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && sdkInt >= Build.VERSION_CODES.S) {
                     (appCtx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
                         ?.defaultVibrator
                         ?.hasVibrator() == true

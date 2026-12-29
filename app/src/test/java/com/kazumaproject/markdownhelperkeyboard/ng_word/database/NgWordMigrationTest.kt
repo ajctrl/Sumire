@@ -7,6 +7,8 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.kazumaproject.markdownhelperkeyboard.database.AppDatabase
+import com.kazumaproject.markdownhelperkeyboard.database.migrationsAfter52
+import com.kazumaproject.markdownhelperkeyboard.database.undoSchemaChangesAfter52
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,6 +44,7 @@ class NgWordMigrationTest {
                 db.execSQL("ALTER TABLE key_definitions DROP COLUMN qwertyConfigJson")
                 db.execSQL("ALTER TABLE key_definitions DROP COLUMN popupMapConfigJson")
                 db.execSQL("ALTER TABLE key_definitions DROP COLUMN longPressAction")
+                db.undoSchemaChangesAfter52()
                 db.execSQL("PRAGMA user_version = 46")
             } finally {
                 initial.close()
@@ -49,11 +52,11 @@ class NgWordMigrationTest {
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
                 .addMigrations(AppDatabase.MIGRATION_46_47, AppDatabase.MIGRATION_47_48,
                     AppDatabase.MIGRATION_48_49, AppDatabase.MIGRATION_49_50, AppDatabase.MIGRATION_50_51,
-                    AppDatabase.MIGRATION_51_52)
+                    AppDatabase.MIGRATION_51_52, *migrationsAfter52)
                 .allowMainThreadQueries().build()
             try {
                 val db = migrated.openHelper.writableDatabase
-                assertEquals(52, db.version)
+                assertEquals(58, db.version)
                 db.query("SELECT matchMode FROM ng_word").use { cursor ->
                     assertTrue(cursor.moveToFirst())
                     assertEquals("PARTIAL", cursor.getString(0))

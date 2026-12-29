@@ -7,8 +7,6 @@ import com.kazumaproject.markdownhelperkeyboard.converter.bitset.SuccinctBitVect
 import java.io.File
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.WeakHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
@@ -85,10 +83,10 @@ object ConverterNativeBridge {
                     System.load(found.absolutePath)
                 } catch (_: UnsatisfiedLinkError) {
                     val suffix = ".${found.extension.ifEmpty { "so" }}"
-                    val isolatedCopy = Files.createTempFile("converter_native_", suffix).toFile().apply {
+                    val isolatedCopy = File.createTempFile("converter_native_", suffix).apply {
                         deleteOnExit()
                     }
-                    Files.copy(found.toPath(), isolatedCopy.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    found.inputStream().use { input -> isolatedCopy.outputStream().use { input.copyTo(it) } }
                     System.load(isolatedCopy.absolutePath)
                 }
                 loaded = true

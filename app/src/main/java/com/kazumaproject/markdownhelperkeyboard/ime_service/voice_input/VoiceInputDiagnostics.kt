@@ -34,7 +34,7 @@ object VoiceInputDiagnostics {
             }.distinct()
         }.getOrDefault(emptyList())
 
-        val onDeviceAvailable = if (sdkInt >= Build.VERSION_CODES.S) {
+        val onDeviceAvailable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && sdkInt >= Build.VERSION_CODES.S) {
             runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrNull()
         } else {
             null

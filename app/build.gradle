@@ -2416,6 +2416,9 @@ abstract class BuildHostConverterNativeTask extends DefaultTask {
     @OutputFile
     abstract RegularFileProperty getOutputFile()
 
+    @OutputFile
+    abstract RegularFileProperty getKanaTypoLibrary()
+
     @Inject
     abstract ExecOperations getExecOperations()
 
@@ -2425,6 +2428,7 @@ abstract class BuildHostConverterNativeTask extends DefaultTask {
         def osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT)
         if (osName.contains("win")) {
             outFile.delete()
+            kanaTypoLibrary.get().asFile.delete()
             logger.lifecycle("Skipping host libconverter_native build on Windows; Kotlin fallback remains available.")
             return
         }
@@ -2434,6 +2438,7 @@ abstract class BuildHostConverterNativeTask extends DefaultTask {
         }
         if (compiler == null) {
             outFile.delete()
+            kanaTypoLibrary.get().asFile.delete()
             logger.warn("No host C++17 compiler found in PATH; skipping host libconverter_native build.")
             return
         }
@@ -2448,6 +2453,7 @@ abstract class BuildHostConverterNativeTask extends DefaultTask {
             : new File(jniInclude, "linux")
         if (!new File(jniInclude, "jni.h").isFile()) {
             outFile.delete()
+            kanaTypoLibrary.get().asFile.delete()
             logger.warn("JNI headers not found under ${jniInclude}; skipping host libconverter_native build.")
             return
         }
@@ -2481,11 +2487,12 @@ abstract class BuildHostConverterNativeTask extends DefaultTask {
         if (jniOsInclude.isDirectory()) {
             args.addAll(["-I", jniOsInclude.absolutePath])
         }
-        args.addAll(sources)
-        args.addAll(["-o", outFile.absolutePath])
-
         execOperations.exec { spec ->
-            spec.commandLine(args)
+            spec.commandLine(args + sources + ["-o", outFile.absolutePath])
+        }
+        def kanaSources = ["kana_typo_neon.cpp", "kana_typo_jni.cpp"].collect { new File(srcDir, it).absolutePath }
+        execOperations.exec { spec ->
+            spec.commandLine(args + kanaSources + ["-o", kanaTypoLibrary.get().asFile.absolutePath])
         }
     }
 }
@@ -2494,11 +2501,15 @@ def buildHostConverterNative = tasks.register("buildHostConverterNative", BuildH
     group = "build"
     description = "Compile host libconverter_native.{dylib,so} with strict IEEE-754 flags for JVM/Robolectric unit tests."
     cppSourceDir.set(layout.projectDirectory.dir("src/main/cpp"))
+    kanaTypoLibrary.set(layout.buildDirectory.file("host-native/${System.mapLibraryName('kana_typo_neon')}"))
     outputFile.set(layout.buildDirectory.file("host-native/${System.mapLibraryName('converter_native')}"))
 }
 
 tasks.withType(Test).configureEach {
     dependsOn(buildHostConverterNative)
+    inputs.file(buildHostConverterNative.flatMap { it.kanaTypoLibrary })
+        .withPathSensitivity(PathSensitivity.NONE)
+        .optional()
     inputs.file(buildHostConverterNative.flatMap { it.outputFile })
         .withPathSensitivity(PathSensitivity.NONE)
         .optional()

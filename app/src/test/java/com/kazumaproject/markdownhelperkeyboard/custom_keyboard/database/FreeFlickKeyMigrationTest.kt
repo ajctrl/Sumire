@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.kazumaproject.custom_keyboard.data.KeyType
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.KeyDefinition
 import com.kazumaproject.markdownhelperkeyboard.database.AppDatabase
+import com.kazumaproject.markdownhelperkeyboard.database.migrationsAfter52
+import com.kazumaproject.markdownhelperkeyboard.database.undoSchemaChangesAfter52
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -40,14 +42,15 @@ class FreeFlickKeyMigrationTest {
                 db.execSQL("ALTER TABLE key_definitions DROP COLUMN longPressAction")
                 db.execSQL("ALTER TABLE key_definitions ADD COLUMN hierarchicalFlickJson TEXT")
                 db.execSQL("UPDATE key_definitions SET keyType = 'HIERARCHICAL_FLICK', hierarchicalFlickJson = '{\"retired\":true}' WHERE keyId = 10")
+                db.undoSchemaChangesAfter52()
                 db.execSQL("PRAGMA user_version = 50")
             } finally { initial.close() }
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_50_51, AppDatabase.MIGRATION_51_52)
+                .addMigrations(AppDatabase.MIGRATION_50_51, AppDatabase.MIGRATION_51_52, *migrationsAfter52)
                 .allowMainThreadQueries().build()
             try {
                 val db = migrated.openHelper.writableDatabase
-                assertEquals(52, db.version)
+                assertEquals(58, db.version)
                 db.query("SELECT keyId, keyIdentifier, keyType, popupMapConfigJson, longPressAction FROM key_definitions ORDER BY keyId").use {
                     assertTrue(it.moveToFirst()); assertEquals(10, it.getInt(0)); assertEquals("old", it.getString(1))
                     assertEquals("NORMAL", it.getString(2)); assertTrue(it.isNull(3))

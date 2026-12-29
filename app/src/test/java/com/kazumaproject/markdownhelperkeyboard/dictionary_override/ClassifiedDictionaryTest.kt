@@ -142,9 +142,22 @@ class ClassifiedDictionaryTest {
         val defaults = context.getSharedPreferences("classified-literal-defaults", Context.MODE_PRIVATE)
         val store = DictionaryOverrideStore(File(context.cacheDir, "classified-literal-repairs"), prefs, defaults)
         store.removeAllOverrides()
-        val reader = DictionaryBinaryReader(DictionarySourceResolver(context, store), store)
         val category = DictionaryCategory.CLASSIFIED_PERSON_COMEDIAN
         val expected = mapOf("-2\tくりき" to "くりきひなた", "-1\tしゅうじ" to "シュージ", "-1\tまつだ" to "ﾏﾂﾀﾞ")
+        // The current distribution has corrected spellings. Exercise the older repair format
+        // against the actual bundled files without relying on an active production override.
+        val hashes = DictionaryFileSpecs.forCategory(category).associate { spec ->
+            val bytes = context.assets.open(spec.bundledAssetPath).use { it.readBytes() }
+            spec.bundledAssetPath to java.security.MessageDigest.getInstance("SHA-256")
+                .digest(bytes).joinToString("") { "%02x".format(it) }
+        }
+        val id = checkNotNull(ClassifiedDictionaries.find(category)).id
+        val repair = mapOf("assets" to hashes, "surfaces" to expected)
+        val manifest = com.google.gson.Gson().toJson(mapOf("categories" to mapOf(id to repair)))
+        val resolver = org.mockito.kotlin.spy(DictionarySourceResolver(context, store))
+        org.mockito.kotlin.doAnswer { manifest.byteInputStream() }.`when`(resolver)
+            .openBundledAsset("categories/surface-overrides.json")
+        val reader = DictionaryBinaryReader(resolver, store)
         assertEquals(expected, reader.loadLiteralSurfaces(category))
         assertTrue(reader.loadLiteralSurfaces(DictionaryCategory.CLASSIFIED_PERSON_ACTOR).isEmpty())
         for (spec in DictionaryFileSpecs.forCategory(category)) {

@@ -237,7 +237,7 @@ class DictionaryBinaryReaderConcurrencyTest {
             "system.compact.kdict must still be prewarmed for single kanji/emoji/symbol when only SYSTEM is overridden",
             reader.prepareBundledCoreCache(),
         )
-        verify(spiedResolver).prepareBundledAssetCache(listOf("system/system.compact.kdict"))
+        verify(spiedResolver).prepareBundledAssetCache(listOf("system/system.compact.kdict", "system/system_reverse.kdr1"))
     }
 
     @Test

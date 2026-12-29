@@ -472,9 +472,13 @@ class NativeConverterParityTest {
                             collectCandidateSegments = false,
                         )
                         ConverterNativeBridge.forceKotlinFallbackForTest = true
-                        val expectedTop = KanaKanjiConversionSession(engine, ConversionBackend.LEGACY)
-                            .query(req).candidates.first { it.type == 1.toByte() }
-                        ConverterNativeBridge.forceKotlinFallbackForTest = false
+                        // Compare raw lattice costs before candidate composition and display reranking.
+                        val expectedTop = try {
+                            checkNotNull(KanaKanjiConversionSession(engine, ConversionBackend.LEGACY)
+                                .query(req).bestNBestCandidate)
+                        } finally {
+                            ConverterNativeBridge.forceKotlinFallbackForTest = false
+                        }
 
                         // Incremental char-by-char append through JNI
                         exact.reset()

@@ -353,19 +353,20 @@ class CustomKeyboardPerLayoutRomajiServiceTest {
             params[13] = null
             params[14] = RestartInputModeQwertyReturnSource.None
             params[15] = false
-            params[16] = false
+            params[16] = com.kazumaproject.core.domain.state.TwoStateNumberReturnTarget.Japanese
             params[17] = false
             params[18] = false
-            params[19] = SymbolKeyboardState()
-            params[20] = null
+            params[19] = false
+            params[20] = SymbolKeyboardState()
             params[21] = null
-            params[22] = TenKeyQWERTYMode.Custom
-            params[23] = false
-            params[24] = null
+            params[22] = null
+            params[23] = TenKeyQWERTYMode.Custom
+            params[24] = false
             params[25] = null
             params[26] = null
             params[27] = null
             params[28] = null
+            params[29] = null
             return primaryCtor.newInstance(*params)
         }
 

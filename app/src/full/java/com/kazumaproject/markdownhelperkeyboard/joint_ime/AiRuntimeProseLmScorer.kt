@@ -170,12 +170,17 @@ class AiRuntimeProseLmScorer internal constructor(
             // Run blocking JNI model load outside lifecycleLock so unload()/close() on the main
             // thread never blocks waiting for GGUF loading and still invalidates this load via
             // unloadGeneration / closed.
-            val next = nativeBridge.load(
-                ggufPath = resolvedPath,
-                threads = clampedThreads,
-                mode = preferredMode,
-                defaultStyle = defaultStyle,
-            )
+            val next = try {
+                nativeBridge.load(
+                    ggufPath = resolvedPath,
+                    threads = clampedThreads,
+                    mode = preferredMode,
+                    defaultStyle = defaultStyle,
+                )
+            } catch (error: UnsatisfiedLinkError) {
+                android.util.Log.w("AiRuntimeProseLmScorer", "Native reranker unavailable", error)
+                return false
+            }
             if (next == 0L) return false
             var handleToUnload = 0L
             val published = synchronized(lifecycleLock) {

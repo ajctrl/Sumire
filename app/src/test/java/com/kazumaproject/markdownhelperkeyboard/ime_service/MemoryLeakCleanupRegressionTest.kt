@@ -197,6 +197,11 @@ class MemoryLeakCleanupRegressionTest {
         ReflectionHelpers.setField(floatingBinding, "floatingLuminousBlobEffectView", floatBlob)
         ReflectionHelpers.setField(floatingBinding, "floatingCinematicWaveEffectView", floatWave)
 
+        for (field in listOf("voiceViewFloating", "morseViewFloating", "adaptiveTenkeyViewFloating", "adaptiveQwertyViewFloating")) {
+            val viewType = FloatingKeyboardLayoutBinding::class.java.getDeclaredField(field).type
+            ReflectionHelpers.setField(floatingBinding, field, mock(viewType))
+        }
+
         val dockedGeometryHost = mock(GeometryCandidateHost::class.java)
         val floatingGeometryHost = mock(GeometryCandidateHost::class.java)
         val floatingDockPopup = mock(PopupWindow::class.java)

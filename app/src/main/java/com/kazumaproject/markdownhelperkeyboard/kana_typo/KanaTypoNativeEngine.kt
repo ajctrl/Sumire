@@ -1,8 +1,6 @@
 package com.kazumaproject.markdownhelperkeyboard.kana_typo
 
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
  * JNI wrapper around the pure-C++ ARM NEON `kana_typo_v4` INT8 Transformer runtime
@@ -90,10 +88,10 @@ internal class KanaTypoNativeEngine private constructor(
                         // Multiple Robolectric SandboxClassLoaders in the same JVM cannot load the same path twice;
                         // load an isolated temporary copy for this ClassLoader.
                         val suffix = ".${found.extension.ifEmpty { "so" }}"
-                        val isolatedCopy = Files.createTempFile("kana_typo_neon_", suffix).toFile().apply {
+                        val isolatedCopy = File.createTempFile("kana_typo_neon_", suffix).apply {
                             deleteOnExit()
                         }
-                        Files.copy(found.toPath(), isolatedCopy.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        found.inputStream().use { input -> isolatedCopy.outputStream().use { input.copyTo(it) } }
                         System.load(isolatedCopy.absolutePath)
                     }
                     libLoaded = true

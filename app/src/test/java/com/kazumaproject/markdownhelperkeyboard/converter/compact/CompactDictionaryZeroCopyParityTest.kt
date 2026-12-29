@@ -411,11 +411,10 @@ class CompactDictionaryZeroCopyParityTest {
 
         assertTrue("Optional state must finish even if one bundled KDC1 category is unreadable", engine.isInitialOptionalDictionaryStateLoaded())
         assertTrue("english_reading (in system.compact.kdict) must still load cleanly", engine.isEnglishReadingDictionaryLoaded())
-        @Suppress("UNCHECKED_CAST")
-        val loadedClassified = org.robolectric.util.ReflectionHelpers.getField<Map<DictionaryCategory, Any>>(
-            engine,
-            "classifiedDictionaries",
-        )
+        // Resolve the lazy Kotlin fallback even when the native converter is available.
+        val loadedClassified = engine.activeClassifiedSnapshot(
+            setOf(DictionaryCategory.CLASSIFIED_PERSON_ACTOR, DictionaryCategory.CLASSIFIED_STATION)
+        ).active
         assertTrue("External classified override must still load", DictionaryCategory.CLASSIFIED_PERSON_ACTOR in loadedClassified)
         assertTrue("Unreadable bundled category must be skipped safely", DictionaryCategory.CLASSIFIED_STATION !in loadedClassified)
     }

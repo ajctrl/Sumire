@@ -374,7 +374,13 @@ class VoiceKeyboardSpaceConversionTest {
         modeFlow.value = TenKeyQWERTYMode.Voice
         setField(service, "voiceKeyboardLanguage", "ja-JP")
 
-        val engine = Mockito.mock(com.kazumaproject.markdownhelperkeyboard.converter.engine.KanaKanjiEngine::class.java)
+        val engine = Mockito.mock(
+            com.kazumaproject.markdownhelperkeyboard.converter.engine.KanaKanjiEngine::class.java,
+            Mockito.withSettings().defaultAnswer { invocation ->
+                if (invocation.method.name == "getCandidates") emptyList<Any>()
+                else Mockito.RETURNS_DEFAULTS.answer(invocation)
+            },
+        )
         val userDictRepo = Mockito.mock(com.kazumaproject.markdownhelperkeyboard.repository.UserDictionaryRepository::class.java)
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val started = kotlinx.coroutines.CompletableDeferred<Unit>()
