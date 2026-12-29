@@ -55,6 +55,20 @@ class MushroomCompatibilityInstrumentedTest {
         fail("$message; SDK=${android.os.Build.VERSION.SDK_INT}; windows=${ui.windows.map { it.type to it.root?.packageName }}")
     }
 
+    private fun selectTestIme(targetIme: String) {
+        await("IME registered") { shell("ime list -a -s").lineSequence().any { it.trim() == targetIme } }
+        // Restoring the previous IME in teardown can finish after the next test starts.
+        await("IME selected") {
+            if (shell("settings get secure default_input_method") == targetIme) {
+                true
+            } else {
+                shell("ime enable $targetIme")
+                shell("ime set $targetIme")
+                false
+            }
+        }
+    }
+
     private fun editor(): AccessibilityNodeInfo? = roots()
         .flatMap { it.findAccessibilityNodeInfosByViewId("android:id/input") }
         .firstOrNull { it.isVisibleToUser && it.packageName?.toString() == ins.context.packageName }
@@ -90,10 +104,7 @@ class MushroomCompatibilityInstrumentedTest {
         try {
             shell("input keyevent KEYCODE_WAKEUP")
             shell("wm dismiss-keyguard")
-            await("IME registered") { shell("ime list -a -s").lineSequence().any { it.trim() == targetIme } }
-            shell("ime enable $targetIme")
-            shell("ime set $targetIme")
-            await("IME selected") { shell("settings get secure default_input_method") == targetIme }
+            selectTestIme(targetIme)
             shell("am start -n ${ins.context.packageName}/${MushroomPluginActivity::class.java.name} --ez editor true --ez plain_editor true")
             await("External editor visible") { editor() != null }
             assertTrue(requireNotNull(editor()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
@@ -144,9 +155,7 @@ class MushroomCompatibilityInstrumentedTest {
         try {
             shell("input keyevent KEYCODE_WAKEUP")
             shell("wm dismiss-keyguard")
-            shell("ime enable $targetIme")
-            shell("ime set $targetIme")
-            await("IME selected") { shell("settings get secure default_input_method") == targetIme }
+            selectTestIme(targetIme)
             shell("am start -n ${context.packageName}/${FastInputHostActivity::class.java.name}")
             var host: FastInputHostActivity? = null
             await("Host window focused") {
