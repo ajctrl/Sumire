@@ -24,12 +24,15 @@ class QwertyGlideCandidatePrefilter(
         if (entries.isEmpty()) return emptyList()
         val keyByChar = proximityInfo.keys.associateBy { it.char }
         val strokeMask = pointProbabilities.strokeCharacterMask()
+        // Every word in this bucket is compared to the same stroke.
+        val proximityCosts = HashMap<Char, Float>()
         val scored = ArrayList<QwertyGlidePrefilteredCandidate>(entries.size)
         for (entry in entries) {
             val cheapCost = cheapScore(
                 entry = entry,
                 stroke = stroke,
                 pointProbabilities = pointProbabilities,
+                proximityCosts = proximityCosts,
                 proximityInfo = proximityInfo,
                 keyByChar = keyByChar,
                 strokeMask = strokeMask
@@ -44,6 +47,7 @@ class QwertyGlideCandidatePrefilter(
         entry: QwertyGlideIndexedEntry,
         stroke: NormalizedGlideStroke,
         pointProbabilities: List<List<PointKeyProbability>>,
+        proximityCosts: MutableMap<Char, Float>,
         proximityInfo: QwertyKeyboardProximityInfo,
         keyByChar: Map<Char, QwertyKeyProximity>,
         strokeMask: Int
@@ -57,7 +61,7 @@ class QwertyGlideCandidatePrefilter(
 
         val missingMask = entry.characterMask and strokeMask.inv()
         val missingCost = missingMask.countOneBits() * 0.42f
-        val proximityCost = entry.word.fastProximityCost(pointProbabilities)
+        val proximityCost = entry.word.fastProximityCost(pointProbabilities, proximityCosts)
         val rawPathLength = entry.word.rawPathLength(keyByChar) ?: return null
         val lengthCost = roughLengthCost(stroke, rawPathLength, proximityInfo, entry.length)
         val directionCost = roughDirectionCost(stroke, keyByChar[entry.word.first()], keyByChar[entry.word.last()])
@@ -110,15 +114,20 @@ private fun List<List<PointKeyProbability>>.strokeCharacterMask(): Int {
     return mask
 }
 
-private fun String.fastProximityCost(pointProbabilities: List<List<PointKeyProbability>>): Float {
+private fun String.fastProximityCost(
+    pointProbabilities: List<List<PointKeyProbability>>,
+    proximityCosts: MutableMap<Char, Float>
+): Float {
     var total = 0f
     for (ch in this) {
-        var best = 5.0f
-        for (probs in pointProbabilities) {
-            val cost = probs.firstOrNull { it.char == ch }?.cost ?: continue
-            if (cost < best) best = cost
+        total += proximityCosts.getOrPut(ch) {
+            var best = 5.0f
+            for (probs in pointProbabilities) {
+                val cost = probs.firstOrNull { it.char == ch }?.cost ?: continue
+                if (cost < best) best = cost
+            }
+            best
         }
-        total += best
     }
     return total / length.coerceAtLeast(1)
 }
