@@ -8,6 +8,7 @@ import androidx.preference.PreferenceManager
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.JsonParser
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.markdownhelperkeyboard.ime_service.image_effect.SkinFlowSettings
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.AppPreference
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.CustomThemeColorPreferenceKeys
 import org.junit.Assert.assertEquals
@@ -43,6 +44,7 @@ class CustomThemeBackupTest {
         AppPreference.custom_theme_special_key_text_color = Color.MAGENTA
         AppPreference.custom_theme_candidate_text_color = Color.GREEN
         AppPreference.custom_theme_shortcut_icon_color = Color.RED
+        AppPreference.custom_theme_qwerty_symbol_keymap_text_color = Color.CYAN
         AppPreference.custom_theme_border_enable = true
         AppPreference.custom_theme_border_color = Color.WHITE
         AppPreference.custom_theme_border_width = 8
@@ -76,16 +78,92 @@ class CustomThemeBackupTest {
     }
 
     @Test
+    fun gestureEffectsRoundTripIndependentlyOfOtherThemesAndOlderInkFiles() {
+        val ink = SkinFlowSettings(KeyboardSkinId.JADE_INK, outside = false, motion = 1)
+        val issen = SkinFlowSettings(KeyboardSkinId.ISSEN, showMotifs = false, strength = 2)
+        val hikiame = SkinFlowSettings(KeyboardSkinId.HIKIAME, strength = 0)
+
+        AppPreference.keyboardSkin = ink.id
+        ink.save(preferences)
+        val inkOnly = AppPreference.exportCustomThemeToJson()
+        preferences.edit().clear().apply()
+        AppPreference.keyboardSkin = issen.id
+        issen.save(preferences)
+        val issenOnly = AppPreference.exportCustomThemeToJson()
+
+        preferences.edit().clear().apply()
+        hikiame.save(preferences)
+        AppPreference.importCustomThemeFromJson(issenOnly.byteInputStream())
+        assertEquals(issen.id, AppPreference.keyboardSkin)
+        assertEquals(issen, SkinFlowSettings.read(preferences, issen.id))
+        assertEquals(hikiame, SkinFlowSettings.read(preferences, hikiame.id))
+
+        AppPreference.importCustomThemeFromJson(inkOnly.byteInputStream())
+        assertEquals(ink.id, AppPreference.keyboardSkin)
+        assertEquals(issen, SkinFlowSettings.read(preferences, issen.id))
+        assertEquals(hikiame, SkinFlowSettings.read(preferences, hikiame.id))
+        AppPreference.keyboardSkin = hikiame.id
+        val all = AppPreference.exportCustomThemeToJson()
+        preferences.edit().clear().apply()
+        AppPreference.importCustomThemeFromJson(all.byteInputStream())
+        assertEquals(hikiame.id, AppPreference.keyboardSkin)
+        for (settings in listOf(ink, issen, hikiame)) {
+            assertEquals(settings, SkinFlowSettings.read(preferences, settings.id))
+        }
+    }
+
+    @Test
+    fun rejectsIncompleteGestureSettingsAndOutOfRangeStrengthBeforeWriting() {
+        for (id in listOf(KeyboardSkinId.ISSEN, KeyboardSkinId.HIKIAME)) {
+            SkinFlowSettings(id, showMotifs = false).save(preferences)
+            val exported = JsonParser.parseString(AppPreference.exportCustomThemeToJson()).asJsonObject
+            preferences.edit().clear().apply()
+            val key = SkinFlowSettings.prefix(id) + "strength"
+            for (value in listOf(-1, 3, null)) {
+                val invalid = exported.deepCopy()
+                val theme = invalid.getAsJsonObject("preferences")
+                if (value == null) theme.remove(key) else theme.addProperty(key, value)
+                assertThrows(IllegalArgumentException::class.java) {
+                    AppPreference.importCustomThemeFromJson(invalid.toString().byteInputStream())
+                }
+                assertEquals(emptyMap<String, Any>(), preferences.all)
+            }
+        }
+    }
+
+    @Test
     fun restoringAnUnsetColorRemovesTheOverrideAndUsesTheThemeFallback() {
         AppPreference.custom_theme_key_text_color = Color.RED
         val json = AppPreference.exportCustomThemeToJson()
+        val exportedPrefs = JsonParser.parseString(json).asJsonObject.getAsJsonObject("preferences")
+        assertFalse(exportedPrefs.has(CustomThemeColorPreferenceKeys.QWERTY_SYMBOL_KEYMAP_TEXT_COLOR))
         AppPreference.custom_theme_key_text_color = Color.WHITE
         AppPreference.custom_theme_candidate_text_color = Color.GREEN
+        AppPreference.custom_theme_qwerty_symbol_keymap_text_color = Color.CYAN
 
         AppPreference.importCustomThemeFromJson(json.byteInputStream())
 
         assertFalse(preferences.contains(CustomThemeColorPreferenceKeys.CANDIDATE_TEXT_COLOR))
+        assertFalse(preferences.contains(CustomThemeColorPreferenceKeys.QWERTY_SYMBOL_KEYMAP_TEXT_COLOR))
         assertEquals(Color.RED, AppPreference.custom_theme_candidate_text_color)
+        assertEquals(Color.RED, AppPreference.custom_theme_qwerty_symbol_keymap_text_color)
+    }
+
+    @Test
+    fun legacyBackupWithoutQwertySymbolKeymapTextColorImportsAndUsesFallback() {
+        AppPreference.theme_mode = "custom"
+        AppPreference.custom_theme_key_text_color = Color.YELLOW
+        val legacyBackup = JsonParser.parseString(AppPreference.exportCustomThemeToJson()).asJsonObject.apply {
+            getAsJsonObject("preferences").remove(CustomThemeColorPreferenceKeys.QWERTY_SYMBOL_KEYMAP_TEXT_COLOR)
+        }.toString()
+
+        AppPreference.custom_theme_key_text_color = Color.WHITE
+        AppPreference.custom_theme_qwerty_symbol_keymap_text_color = Color.CYAN
+
+        AppPreference.importCustomThemeFromJson(legacyBackup.byteInputStream())
+
+        assertFalse(preferences.contains(CustomThemeColorPreferenceKeys.QWERTY_SYMBOL_KEYMAP_TEXT_COLOR))
+        assertEquals(Color.YELLOW, AppPreference.custom_theme_qwerty_symbol_keymap_text_color)
     }
 
     @Test

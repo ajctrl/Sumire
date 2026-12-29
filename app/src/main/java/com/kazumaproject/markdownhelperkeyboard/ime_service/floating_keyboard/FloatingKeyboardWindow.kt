@@ -23,10 +23,14 @@ internal class FloatingKeyboardWindow(private val panel: FloatingKeyboardPanel, 
     private var screenY = 0
     private var rendering = false
     private var anchor: View? = null
+    private var observedTree: ViewTreeObserver? = null
     private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { render() }
 
-    init {
-        coordinates.observeLegacyOrigin(panel, { params }) { if (isShowing) render() }
+    private var originListener: View.OnLayoutChangeListener? = null
+
+    private fun stopObservingOrigin() {
+        originListener?.let(panel::removeOnLayoutChangeListener)
+        originListener = null
     }
 
     override fun isShowing() = params != null
@@ -50,11 +54,17 @@ internal class FloatingKeyboardWindow(private val panel: FloatingKeyboardPanel, 
         }
         params = next
         try {
+            originListener = coordinates.observeLegacyOrigin(panel, { params }) { if (isShowing) render() }
             render()
             manager.addView(panel, next)
-            panel.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+            observedTree?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layoutListener)
+            observedTree = panel.viewTreeObserver.also { it.addOnGlobalLayoutListener(layoutListener) }
         } catch (error: RuntimeException) {
+            stopObservingOrigin()
+            observedTree?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layoutListener)
+            observedTree = null
             params = null
+            anchor = null
             panel.applicationWindowView = null
             throw error
         }
@@ -105,8 +115,12 @@ internal class FloatingKeyboardWindow(private val panel: FloatingKeyboardPanel, 
 
     override fun dismiss() {
         if (params == null) return
+        stopObservingOrigin()
+        observedTree?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layoutListener)
+        observedTree = null
         panel.viewTreeObserver.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layoutListener)
         params = null
+        anchor = null
         if (panel.parent != null) manager.removeViewImmediate(panel)
         panel.applicationWindowView = null
         dismissListener?.onDismiss()

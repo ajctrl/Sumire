@@ -2,11 +2,14 @@ package com.kazumaproject.markdownhelperkeyboard.ime_service.split_keyboard
 
 import android.graphics.drawable.Drawable
 import com.kazumaproject.custom_keyboard.data.KeyAction
+import com.kazumaproject.custom_keyboard.data.KeyboardInputMode
 import com.kazumaproject.custom_keyboard.view.FlickKeyboardView
 import com.kazumaproject.markdownhelperkeyboard.ime_service.CustomKeyboardShiftState
 import com.kazumaproject.core.domain.state.InputMode
 import com.kazumaproject.core.domain.state.TenKeyQWERTYMode
 import com.kazumaproject.markdownhelperkeyboard.databinding.FloatingKeyboardLayoutBinding
+import com.kazumaproject.markdownhelperkeyboard.keyboard_presentation.KeyboardKeyPresentation
+import com.kazumaproject.tenkey.TenKeyEnglishShiftState
 import com.kazumaproject.tenkey.extensions.getDakutenSmallChar
 import com.kazumaproject.tenkey.extensions.isHiragana
 import com.kazumaproject.tenkey.extensions.isLatinAlphabet
@@ -60,15 +63,26 @@ internal fun renderSplitKeyboardPresentation(
     presentation: SplitKeyboardPresentation,
     drawables: SplitKeyboardDrawables,
     enterLabel: String,
+    useJapaneseKeyLabelsInEnglish: Boolean = false,
+    tenkeyEnglishShiftState: TenKeyEnglishShiftState = TenKeyEnglishShiftState.DISABLED,
 ) {
     val p = presentation
     val enter = if (p.composing) drawables.confirm else drawables.enter
     val space = if (p.composing && p.japanese) drawables.convert else drawables.space
     when (mode) {
+        TenKeyQWERTYMode.AdaptiveTenKey -> binding.adaptiveTenkeyViewFloating.apply {
+            KeyboardKeyPresentation.adaptiveEnglishShift(this, tenkeyEnglishShiftState)
+            hasComposingText = p.composing
+        }
+        TenKeyQWERTYMode.AdaptiveQwerty -> binding.adaptiveQwertyViewFloating.apply {
+            editorEnterLabel = enterLabel
+            hasComposingText = p.composing
+        }
         TenKeyQWERTYMode.Default -> binding.keyboardViewFloating.apply {
+            setEnglishShiftState(tenkeyEnglishShiftState)
             setSideKeyEnterDrawable(enter)
             setSideKeySpaceDrawable(space)
-            setSideKeyPreviousState(p.japanese || p.smallKey == SplitKeyboardPresentation.SmallKey.NUMBER)
+            setSideKeyPreviousState(p.smallKey != SplitKeyboardPresentation.SmallKey.NUMBER)
             when (p.smallKey) {
                 SplitKeyboardPresentation.SmallKey.KANA -> setBackgroundSmallLetterKey(drawables.kana)
                 SplitKeyboardPresentation.SmallKey.ENGLISH -> setBackgroundSmallLetterKey(drawables.english)
@@ -79,11 +93,12 @@ internal fun renderSplitKeyboardPresentation(
         TenKeyQWERTYMode.Gojuon -> binding.gojuonViewFloating.apply {
             setSideKeyEnterDrawable(enter)
             setSideKeySpaceDrawable(space)
-            setSideKeyPreviousState(p.japanese || p.smallKey == SplitKeyboardPresentation.SmallKey.NUMBER)
+            setSideKeyPreviousState(p.smallKey != SplitKeyboardPresentation.SmallKey.NUMBER)
         }
         TenKeyQWERTYMode.TenKeyQWERTY, TenKeyQWERTYMode.TenKeyQWERTYRomaji -> binding.qwertyViewFloating.apply {
-            setSpaceKeyText(if (p.japanese) { if (p.composing) "変換" else "空白" } else "space")
-            setReturnKeyText(if (p.composing) { if (p.japanese) "確定" else "done" } else enterLabel)
+            val useJapaneseLabels = p.japanese || useJapaneseKeyLabelsInEnglish
+            setSpaceKeyText(if (p.japanese) { if (p.composing) "変換" else "空白" } else if (useJapaneseLabels) "空白" else "space")
+            setReturnKeyText(if (p.composing) { if (useJapaneseLabels) "確定" else "done" } else enterLabel)
         }
         else -> binding.customLayoutFloating.apply {
             updateDynamicKey("enter_key", p.enter)
@@ -91,6 +106,19 @@ internal fun renderSplitKeyboardPresentation(
             updateDynamicKey("dakuten_toggle_key", p.dakuten)
             updateDynamicKey("katakana_toggle_key", p.katakana)
         }
+    }
+}
+
+internal fun renderSumireEnglishShiftPresentation(
+    flickView: FlickKeyboardView,
+    mode: KeyboardInputMode,
+    shiftModeActive: Boolean,
+    shift: CustomKeyboardShiftState,
+) {
+    val active = mode == KeyboardInputMode.ENGLISH && shiftModeActive
+    flickView.setKeyCharacterCase(shift.english12KeyCharacterCase(active))
+    if (active) {
+        flickView.updateKeyIconByAction(KeyAction.ShiftKey, shift.shiftIconResId)
     }
 }
 

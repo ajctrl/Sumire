@@ -8,6 +8,12 @@ set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+# Keep KleidiAI OFF for Q4_K accuracy: KleidiAI repacks Q4_K into symmetric qsi4c32p,
+# which degrades Japanese Q4_K_M reranker margins by ~0.57 nats on subtle homophones.
+set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
+if (ANDROID_ABI STREQUAL "arm64-v8a")
+    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+endif()
 set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -48,8 +54,31 @@ endif()
 find_program(Vulkan_GLSLC_EXECUTABLE NAMES glslc
     HINTS "${CMAKE_ANDROID_NDK}/shader-tools/${shader_host}" REQUIRED)
 add_subdirectory(llama.cpp)
+if (ANDROID_ABI STREQUAL "arm64-v8a" AND TARGET ggml-cpu)
+    # Replace scalar ARM64 Q8_K quantization in ggml-cpu with bit-exact NEON kernels
+    # tracked in this repo (keeps the llama.cpp submodule 100% clean).
+    get_target_property(_ggml_cpu_sources ggml-cpu SOURCES)
+    set(_arm_repack_shim "${CMAKE_CURRENT_SOURCE_DIR}/reranker/arm_q8_k_repack_shim.cpp")
+    list(TRANSFORM _ggml_cpu_sources REPLACE "^(.*/)?ggml-cpu/repack\\.cpp$" "${_arm_repack_shim}")
+    if (NOT "${_arm_repack_shim}" IN_LIST _ggml_cpu_sources)
+        message(FATAL_ERROR "Failed to locate ggml-cpu/repack.cpp in ggml-cpu SOURCES: ${_ggml_cpu_sources}")
+    endif()
+    set_target_properties(ggml-cpu PROPERTIES SOURCES "${_ggml_cpu_sources}")
+    target_sources(ggml-cpu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/reranker/arm_q8_k_neon.cpp")
+    set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/ggml/src/ggml-cpu/arch/arm/quants.c"
+        DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/ggml/src"
+        PROPERTIES COMPILE_DEFINITIONS "quantize_row_q8_K=quantize_row_q8_K_scalar_unused"
+    )
+endif()
 target_link_libraries(ggml-vulkan PRIVATE SPIRV-Headers::SPIRV-Headers)
-add_library(keyboard_ai SHARED ai_bridge.cpp android_vulkan.cpp)
+add_library(keyboard_ai SHARED
+    ai_bridge.cpp
+    android_vulkan.cpp
+    reranker/reranker.cpp
+    reranker/ime_reranker_jni.cpp
+)
+target_include_directories(keyboard_ai PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/reranker")
 target_link_libraries(keyboard_ai PRIVATE llama-common mtmd Vulkan::Headers log)
 # This Vulkan 1.1 entry point is absent from Android's API 24 loader. Resolve it
 # at runtime so older devices can still load the library and use the CPU backend.

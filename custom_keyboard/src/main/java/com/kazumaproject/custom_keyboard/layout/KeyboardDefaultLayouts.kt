@@ -19,12 +19,16 @@ import com.kazumaproject.custom_keyboard.data.QwertyKeyConfig
 import com.kazumaproject.custom_keyboard.data.QwertyKeyLayer
 import com.kazumaproject.custom_keyboard.data.QwertyPopupSlot
 import com.kazumaproject.custom_keyboard.data.SpacerItem
+import com.kazumaproject.custom_keyboard.data.SpecialKeyColorStyle
 import com.kazumaproject.custom_keyboard.data.TfbiFlickRotation
 import com.kazumaproject.custom_keyboard.data.copyWithItems
 import com.kazumaproject.custom_keyboard.data.copyWithKeys
+import com.kazumaproject.custom_keyboard.data.itemsForKeys
 import com.kazumaproject.custom_keyboard.view.TfbiFlickDirection
 
 object KeyboardDefaultLayouts {
+    const val SUMIRE_ENGLISH_SHIFT_KEY_ID = "sumire_english_shift_key"
+
     fun createToggleKanaTemplateLayout(): KeyboardLayout {
         val layout = createFlickKanaTemplateLayout(isDefaultKey = true)
         return layout.copyWithKeys(layout.keys.map { key ->
@@ -153,7 +157,9 @@ object KeyboardDefaultLayouts {
             }
         }
 
-        return layout.copyWithKeys(filteredKeys).copy(
+        return layout.copy(
+            keys = filteredKeys,
+            items = layout.itemsForKeys(filteredKeys),
             flickKeyMaps = filteredFlickKeyMaps,
             circularFlickKeyMaps = filteredCircularFlickKeyMaps
         )
@@ -173,10 +179,20 @@ object KeyboardDefaultLayouts {
         inputStyle: String,
         deleteKeyFlickSettings: DeleteKeyFlickSettings = DeleteKeyFlickSettings(),
         tfbiFlickRotation: TfbiFlickRotation = TfbiFlickRotation.DEFAULT,
-        highlightSelectedMode: Boolean = true
+        highlightSelectedMode: Boolean = true,
+        useEnglishShiftKey: Boolean = false
     ): KeyboardLayout {
         if (inputStyle == com.kazumaproject.custom_keyboard.data.SumirePopupDefaults.STYLE) {
-            val base = createFinalLayout(mode, dynamicKeyStates, inputLayoutType, "default", deleteKeyFlickSettings, tfbiFlickRotation, highlightSelectedMode)
+            val base = createFinalLayout(
+                mode = mode,
+                dynamicKeyStates = dynamicKeyStates,
+                inputLayoutType = inputLayoutType,
+                inputStyle = "default",
+                deleteKeyFlickSettings = deleteKeyFlickSettings,
+                tfbiFlickRotation = tfbiFlickRotation,
+                highlightSelectedMode = highlightSelectedMode,
+                useEnglishShiftKey = useEnglishShiftKey
+            )
             if (mode != KeyboardInputMode.HIRAGANA) return base
             return base.copyWithKeys(base.keys.map { key ->
                 if (!key.isSpecialKey && key.label in com.kazumaproject.custom_keyboard.data.SumirePopupDefaults.rows) {
@@ -293,6 +309,10 @@ object KeyboardDefaultLayouts {
             finalLayout = applyKeyState(finalLayout, keyId, stateIndex)
         }
 
+        if (mode == KeyboardInputMode.ENGLISH && useEnglishShiftKey) {
+            finalLayout = applySumireEnglishShiftKey(finalLayout)
+        }
+
         if (!highlightSelectedMode) {
             finalLayout = finalLayout.copyWithKeys(finalLayout.keys.map { key ->
                 when (key.action) {
@@ -308,6 +328,28 @@ object KeyboardDefaultLayouts {
                 applyDeleteKeyFlickSettings(finalLayout, deleteKeyFlickSettings)
             )
         )
+    }
+
+    private fun applySumireEnglishShiftKey(layout: KeyboardLayout): KeyboardLayout {
+        if (layout.keys.none { it.action == KeyAction.ToggleCase }) return layout
+        return layout.copyWithKeys(layout.keys.map { key ->
+            if (key.action == KeyAction.ToggleCase) {
+                key.copy(
+                    label = "Shift",
+                    action = KeyAction.ShiftKey,
+                    isSpecialKey = true,
+                    specialKeyColorStyle = SpecialKeyColorStyle.NORMAL,
+                    drawableResId = com.kazumaproject.core.R.drawable.shift_24px,
+                    keyId = SUMIRE_ENGLISH_SHIFT_KEY_ID,
+                    doubleTapBinding = DoubleTapBinding(
+                        action = KeyAction.CapLockKey,
+                        policy = DoubleTapPolicy.PROMOTE
+                    )
+                )
+            } else {
+                key
+            }
+        })
     }
 
     /**

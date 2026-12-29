@@ -35,6 +35,20 @@ import java.time.Duration
 class StandardFlickInputControllerSkinPopupTest {
 
     @Test
+    fun illustratedSkinsKeepStandardFlickPopup() {
+        for (skin in listOf(KeyboardSkinId.SUMIRE_BLOOM, KeyboardSkinId.FIREFLY_NIGHT, KeyboardSkinId.RAMUNE_GUMMY)) {
+            val (activity, button, controller) = host(skin)
+            controller.attach(button, mapOf(FlickDirection.TAP to "あ", FlickDirection.UP to "う"), drawable())
+            button.dispatch(MotionEvent.ACTION_DOWN, 40f, 40f)
+            assertNull(guide(controller))
+            assertTrue(legacyPopup(controller).isShowing)
+            button.dispatch(MotionEvent.ACTION_CANCEL, 40f, 40f)
+            assertFalse(legacyPopup(controller).isShowing)
+            activity.finish()
+        }
+    }
+
+    @Test
     fun tapOnlyNumberDoesNotShowAnEmptyFlickGuideForLightOrDarkSkin() {
         for (skin in listOf(KeyboardSkinId.CUPERTINO_LIGHT, KeyboardSkinId.CUPERTINO_DARK)) {
             val (_, button, controller) = host(skin)
@@ -201,9 +215,34 @@ class StandardFlickInputControllerSkinPopupTest {
         activity.finish()
     }
 
+    @Test
+    @Config(qualifiers = "w1080dp-h2400dp-mdpi")
+    fun configuredPopupSizeScaleIsAppliedToSkinGuideForFeverAndCupertino() {
+        for (skin in listOf(
+            KeyboardSkinId.FEVER,
+            KeyboardSkinId.CUPERTINO_LIGHT,
+            KeyboardSkinId.CUPERTINO_DARK,
+            KeyboardSkinId.CUPERTINO_CLASSIC,
+        )) {
+            val (activity, button, controller) = host(skin, sizeScalePercent = 150)
+            controller.attach(button, mapOf(FlickDirection.TAP to "あ", FlickDirection.UP to "う"), drawable())
+            button.dispatch(MotionEvent.ACTION_DOWN, 40f, 40f)
+
+            val content = guideContent(requireNotNull(guide(controller)))
+            assertEquals("${skin.name} scaled width", 200 * 3 * 150 / 100, content.width)
+            assertEquals("${skin.name} scaled height", 160 * 3 * 150 / 100, content.height)
+
+            button.dispatch(MotionEvent.ACTION_CANCEL, 40f, 40f)
+            assertFalse(requireNotNull(guide(controller)).isShowing)
+            controller.cancel()
+            activity.finish()
+        }
+    }
+
     private fun host(
         skin: KeyboardSkinId,
         textSizeSp: Float = 19f,
+        sizeScalePercent: Int = 100,
     ): Triple<Activity, Button, StandardFlickInputController> {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val context = ContextThemeWrapper(
@@ -231,7 +270,7 @@ class StandardFlickInputControllerSkinPopupTest {
                 )
             },
         )
-        controller.applyPopupViewStyle(PopupViewStyle(100, textSizeSp, skinId = skin))
+        controller.applyPopupViewStyle(PopupViewStyle(sizeScalePercent, textSizeSp, skinId = skin))
         return Triple(activity, button, controller)
     }
 

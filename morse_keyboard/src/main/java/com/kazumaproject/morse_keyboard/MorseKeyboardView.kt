@@ -18,6 +18,14 @@ import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.ui.skin.SkinKeyRole
 
 class MorseKeyboardView @JvmOverloads constructor(baseContext: Context, attrs: AttributeSet? = null) : LinearLayout(localizedMorseContext(baseContext), attrs) {
+    companion object {
+        // The Enter button becomes Clear while the current signal is invalid.
+        fun isDeleteKey(view: View): Boolean = when ((view as? MorseGlyphView)?.glyph) {
+            MorseGlyphView.Glyph.DELETE, MorseGlyphView.Glyph.CLEAR -> true
+            else -> false
+        }
+    }
+
     var guideAnchor: View? = null
     var guideAvoidView: () -> View? = { null }
     var guideAllowed: () -> Boolean = { false }
@@ -49,6 +57,7 @@ class MorseKeyboardView @JvmOverloads constructor(baseContext: Context, attrs: A
     var onControlMove: ((MorseControl, Int) -> Unit)? = null
     var onControlSwap: ((MorseControl, MorseControl) -> Unit)? = null
     var onMapSelected: (String) -> Unit = {}
+    var onVibrate: (() -> Boolean)? = null
     private var maps = MorsePresets.maps(resources.configuration.locales[0].language == "ja")
     private var settings = MorseSettings()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -96,7 +105,11 @@ class MorseKeyboardView @JvmOverloads constructor(baseContext: Context, attrs: A
         onOutput(output).also { accepted -> if (accepted) markGuideDecoded() }
     }, onPattern = { updatePreview() }, onTone = { on ->
         tone.set(on, settings)
-        if (on && settings.vibration) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        if (on && settings.vibration) {
+            if (onVibrate?.invoke() != true) {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+        }
     })
 
     val signal: String get() = engine.pattern
@@ -515,7 +528,18 @@ class MorseKeyboardView @JvmOverloads constructor(baseContext: Context, attrs: A
         refreshGuide()
     }
 
-    fun setAppearance(skin: KeyboardSkinId, background: Int, key: Int, text: Int, special: Int, custom: Boolean = false) {
+    private var glassKeyAlpha: Int? = null
+
+    fun setAppearance(
+        skin: KeyboardSkinId,
+        background: Int,
+        key: Int,
+        text: Int,
+        special: Int,
+        custom: Boolean = false,
+        glassKeyAlpha: Int? = null,
+    ) {
+        this.glassKeyAlpha = glassKeyAlpha?.coerceIn(0, 255)
         customColors = custom
         skinId = skin; backgroundColorValue = background; keyColor = key; textColor = text; specialColor = special
         guideWindow?.panel?.bind(engine.map, guide, { label(it) }, textColor, backgroundColorValue, specialColor)
@@ -525,14 +549,26 @@ class MorseKeyboardView @JvmOverloads constructor(baseContext: Context, attrs: A
         val skin = KeyboardSkinRegistry.find(skinId)
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val foreground = skin?.palette?.text ?: if (dark && textColor == Color.BLACK) Color.WHITE else textColor
-        background = skin?.keyboardDrawable(resources) ?: GradientDrawable().apply { setColor(backgroundColorValue) }
+        background = when {
+            skin?.drawsKeyboardBackdrop == true -> null
+            skin != null -> skin.keyboardDrawable(resources)
+            else -> GradientDrawable().apply {
+                setColor(if (glassKeyAlpha == null) backgroundColorValue else Color.TRANSPARENT)
+            }
+        }
         val accent = if (androidx.core.graphics.ColorUtils.calculateLuminance(backgroundColorValue) < .3) 0xffa7b7ff.toInt() else 0xff5267da.toInt()
         val buttons = controls + (0 until mapBar.childCount).map { mapBar.getChildAt(it) as MorseGlyphView }
         (listOf(dotPad, dashPad) + buttons).forEach { key ->
             val isPad = key === dotPad || key === dashPad
             val selected = key.isSelected
             val keyAccent = if (key === dashPad) { if (dark) 0xff65d9ce.toInt() else 0xff168a83.toInt() } else accent
-            key.background = skin?.keyDrawable(resources, role = if (isPad) SkinKeyRole.CHARACTER else SkinKeyRole.MODIFIER)
+            val role = when {
+                isPad -> SkinKeyRole.CHARACTER
+                skin?.hasActionKey == true && (key.glyph == MorseGlyphView.Glyph.ENTER ||
+                    key.glyph == MorseGlyphView.Glyph.COMMIT || key.glyph == MorseGlyphView.Glyph.CLEAR) -> SkinKeyRole.ACTION
+                else -> SkinKeyRole.MODIFIER
+            }
+            key.background = skin?.keyDrawable(resources, role = role)
                 ?: android.graphics.drawable.StateListDrawable().apply {
                     fun shape(color: Int, stroke: Int, radius: Int) = GradientDrawable().apply {
                         cornerRadius = dp(radius).toFloat(); setColor(color); setStroke(dp(1).coerceAtLeast(1), stroke)
@@ -542,7 +578,9 @@ class MorseKeyboardView @JvmOverloads constructor(baseContext: Context, attrs: A
                     addState(intArrayOf(android.R.attr.state_pressed), shape(androidx.core.graphics.ColorUtils.blendARGB(fill,keyAccent,.22f),keyAccent,if(isPad) 24 else 14))
                     addState(intArrayOf(), shape(fill,if(selected) androidx.core.graphics.ColorUtils.blendARGB(fill,accent,.4f) else stroke,if(isPad) 24 else 14))
                 }
-            key.ink = if(isPad && skin == null && !customColors) keyAccent else if(selected && !customColors) accent
+            glassKeyAlpha?.let { key.background.alpha = it }
+            key.ink = if (skin != null && role == SkinKeyRole.ACTION) skin.palette.actionText
+                else if(isPad && skin == null && !customColors) keyAccent else if(selected && !customColors) accent
                 else if(isPad) foreground else skin?.palette?.specialText ?: foreground
             key.elevation = if(isPad) dp(2).toFloat() else 0f
         }
@@ -559,6 +597,23 @@ class MorseKeyboardView @JvmOverloads constructor(baseContext: Context, attrs: A
         super.onVisibilityChanged(changedView, visibility)
         if (visibility != VISIBLE && ready) cancelInput()
     }
+    fun clearCallbacks() {
+        cancelInput()
+        guideAnchor = null
+        guideAvoidView = { null }
+        guideAllowed = { false }
+        onDeleteRepeat = {}
+        inputAllowed = { true }
+        onOutput = { false }
+        onCommand = {}
+        onInteraction = {}
+        onControlSelected = null
+        onControlMove = null
+        onControlSwap = null
+        onMapSelected = {}
+        onVibrate = null
+    }
+
     override fun onDetachedFromWindow() { cancelInput(); super.onDetachedFromWindow() }
     private fun localString(id: Int) = localizedMorseContext(context).getString(id)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()

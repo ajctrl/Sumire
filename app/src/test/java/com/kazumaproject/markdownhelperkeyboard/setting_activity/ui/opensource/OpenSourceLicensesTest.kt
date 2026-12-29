@@ -28,9 +28,12 @@ class OpenSourceLicensesTest {
             assertEquals(items.size, items.map { it.id }.toSet().size)
             assertTrue(items.all { it.title.isNotBlank() && it.summary.isNotBlank() })
         }
-        assertEquals(139, full.count { it.id.startsWith("library/") })
-        assertEquals(137, lite.count { it.id.startsWith("library/") })
-        assertEquals(lite.map { it.id }.toSet(), fdroid.map { it.id }.toSet())
+        assertEquals(140, full.count { it.id.startsWith("library/") })
+        assertEquals(138, lite.count { it.id.startsWith("library/") })
+        assertEquals(137, fdroid.count { it.id.startsWith("library/") })
+        val zstd = "library/com.github.luben:zstd-jni/1.5.7-29"
+        assertTrue(full.any { it.id == zstd })
+        assertEquals(fdroid.map { it.id }.toSet() + zstd, lite.map { it.id }.toSet())
         assertTrue(full.any { it.id == "zenz-model" })
         assertFalse(lite.any { it.id in listOf("zenz-model", "llama.cpp", "external-models") })
         assertTrue(full.any { it.id.contains("litertlm-android") })
@@ -66,9 +69,10 @@ class OpenSourceLicensesTest {
             assertTrue(items.any { it.id == "dictionary/classified/${spec.id}" })
         }
         val manifest = distribution
-        val version = manifest.getString("version")
-        val revision = manifest.getString("revision")
         items.forEach {
+            val source = if (it.id == "dictionary/english") manifest.getJSONObject("englishDictionary") else manifest
+            val version = source.getString("version")
+            val revision = source.optString("distributionRevision", manifest.getString("revision"))
             val html = it.document()
             assertTrue(it.id, html.contains("配布: $version ($revision)"))
             assertTrue(it.id, html.contains("<pre>"))

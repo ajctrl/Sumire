@@ -7,19 +7,19 @@
         <SwitchPreferenceCompat
             android:key="qwerty_glide_input_preference"
             android:title="@string/qwerty_glide_input_preference_title"
-            app:defaultValue="false"
+            app:defaultValue="true"
             app:summary="@string/qwerty_glide_input_preference_summary" />
 
         <SwitchPreferenceCompat
             android:key="qwerty_glide_commit_previous_candidate_on_new_glide_preference"
             android:title="@string/qwerty_glide_commit_previous_candidate_on_new_glide_preference_title"
-            app:defaultValue="false"
+            app:defaultValue="true"
             app:summary="@string/qwerty_glide_commit_previous_candidate_on_new_glide_preference_summary" />
 
         <SwitchPreferenceCompat
             android:key="qwerty_glide_insert_space_after_committing_previous_candidate_preference"
             android:title="@string/qwerty_glide_insert_space_after_committing_previous_candidate_preference_title"
-            app:defaultValue="false"
+            app:defaultValue="true"
             app:summary="@string/qwerty_glide_insert_space_after_committing_previous_candidate_preference_summary" />
 
         <SwitchPreferenceCompat
@@ -33,6 +33,12 @@
             app:defaultValue="false"
             android:title="@string/space_flick_preference_title"
             android:summary="@string/qwerty_english_space_flick_summary" />
+
+        <SwitchPreferenceCompat
+            android:key="qwerty_english_japanese_key_labels_preference"
+            android:title="@string/qwerty_english_japanese_key_labels_preference_title"
+            app:defaultValue="false"
+            app:summary="@string/qwerty_english_japanese_key_labels_preference_summary" />
 
     </PreferenceCategory>
 </PreferenceScreen>

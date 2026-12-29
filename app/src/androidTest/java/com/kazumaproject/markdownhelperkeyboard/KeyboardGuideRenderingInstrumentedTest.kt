@@ -18,6 +18,7 @@ import com.kazumaproject.custom_keyboard.data.KeyboardInputMode
 import com.kazumaproject.custom_keyboard.layout.KeyboardDefaultLayouts
 import com.kazumaproject.custom_keyboard.view.AutoSizeButton
 import com.kazumaproject.custom_keyboard.view.FlickKeyboardView
+import com.kazumaproject.markdownhelperkeyboard.ime_service.ensureMainLayoutStubInflated
 import com.kazumaproject.tenkey.TenKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -36,7 +37,7 @@ class KeyboardGuideRenderingInstrumentedTest {
         instrumentation.runOnMainSync {
             val context = themedContext()
             val root = LayoutInflater.from(context).inflate(R.layout.main_layout, null)
-            tenKey = root.findViewById(R.id.keyboard_view)
+            tenKey = root.ensureMainLayoutStubInflated(R.id.keyboard_view_stub, R.id.keyboard_view)
             tenKey.setFlickGuideEnabled(
                 japaneseEnabled = false,
                 englishEnabled = true,
@@ -77,7 +78,7 @@ class KeyboardGuideRenderingInstrumentedTest {
         instrumentation.runOnMainSync {
             val context = themedContext()
             val root = LayoutInflater.from(context).inflate(R.layout.main_layout, null)
-            tenKey = root.findViewById(R.id.keyboard_view)
+            tenKey = root.ensureMainLayoutStubInflated(R.id.keyboard_view_stub, R.id.keyboard_view)
             tenKey.setCurrentMode(InputMode.ModeEnglish)
             tenKey.setFlickGuideEnabled(false, false, false)
             withoutGuide = render(tenKey, width = 1080, height = 760)
@@ -91,12 +92,12 @@ class KeyboardGuideRenderingInstrumentedTest {
     }
 
     @Test
-    fun tenKey_numberBracketGuideUsesDirectionalLayout() {
+    fun tenKey_numberBracketKeepsCompactLayoutWhenGuideEnabled() {
         lateinit var legacyIcon: Bitmap
         lateinit var guideIcon: Bitmap
         instrumentation.runOnMainSync {
             val root = LayoutInflater.from(themedContext()).inflate(R.layout.main_layout, null)
-            val tenKey = root.findViewById<TenKey>(R.id.keyboard_view)
+            val tenKey = root.ensureMainLayoutStubInflated<TenKey>(R.id.keyboard_view_stub, R.id.keyboard_view)
             val bracketKey = tenKey.findViewById<AppCompatImageButton>(
                 com.kazumaproject.tenkey.R.id.key_small_letter
             )
@@ -111,23 +112,11 @@ class KeyboardGuideRenderingInstrumentedTest {
 
         val legacyTopPixels = countOpaquePixels(legacyIcon, 40, 10, 60, 38)
         val guideTopPixels = countOpaquePixels(guideIcon, 40, 10, 60, 38)
-        val guideLeftPixels = countOpaquePixels(guideIcon, 10, 40, 38, 62)
-        val guideCenterPixels = countOpaquePixels(guideIcon, 40, 40, 60, 62)
-        val guideRightPixels = countOpaquePixels(guideIcon, 62, 40, 90, 62)
         val changedPixels = countChangedPixels(legacyIcon, guideIcon)
 
-        Log.i(
-            MEASUREMENT_TAG,
-            "TenKey number bracket guide changedPixels=$changedPixels " +
-                "top=$guideTopPixels left=$guideLeftPixels " +
-                "center=$guideCenterPixels right=$guideRightPixels"
-        )
         assertEquals(0, legacyTopPixels)
-        assertTrue("Expected [ in the top guide position", guideTopPixels > 5)
-        assertTrue("Expected ) in the left guide position", guideLeftPixels > 5)
-        assertTrue("Expected ( in the tap position", guideCenterPixels > 5)
-        assertTrue("Expected ] in the right guide position", guideRightPixels > 5)
-        assertTrue("Expected the bracket guide to differ from the legacy icon", changedPixels > 100)
+        assertEquals(0, guideTopPixels)
+        assertEquals("Compact ()[] shape must remain unchanged when flick guide is enabled", 0, changedPixels)
     }
 
     @Test

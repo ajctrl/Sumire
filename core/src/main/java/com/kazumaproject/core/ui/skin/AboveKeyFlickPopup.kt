@@ -12,6 +12,7 @@ import androidx.core.graphics.drawable.toDrawable
 import com.google.android.material.R as MaterialR
 import com.google.android.material.color.MaterialColors
 import com.kazumaproject.core.data.popup.PopupViewStyle
+import com.kazumaproject.core.domain.extensions.disableAnimations
 import com.kazumaproject.core.ui.font.KeyboardFontApplicator
 import com.kazumaproject.core.ui.font.KeyboardFontSnapshot
 import kotlin.math.roundToInt
@@ -59,7 +60,7 @@ class AboveKeyFlickPopup(private val font: () -> KeyboardFontSnapshot) {
                 isTouchable = false
                 isClippingEnabled = false
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
-                animationStyle = 0
+                disableAnimations()
                 setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
                 elevation = 4 * density
             }
@@ -70,7 +71,7 @@ class AboveKeyFlickPopup(private val font: () -> KeyboardFontSnapshot) {
             View.MeasureSpec.makeMeasureSpec(viewport.width(), View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
-        val scale = style.sizeScalePercent / 100f
+        val scale = style.sizeScalePercent.coerceIn(50, 200) / 100f
         val width = maxOf(label.measuredWidth, (anchor.width * 0.72f * scale).roundToInt())
             .coerceAtMost(viewport.width())
         val height = maxOf(label.measuredHeight + (8 * density).roundToInt(),

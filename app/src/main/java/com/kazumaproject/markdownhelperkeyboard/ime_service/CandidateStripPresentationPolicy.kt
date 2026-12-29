@@ -45,10 +45,13 @@ internal fun resolveDockedCandidateContainerHeightPx(
     activeCandidateHeightPx: Int,
     candidateTabHeightPx: Int,
     shortcutToolbarHeightPx: Int,
-    bottomInsetPx: Int
+    bottomInsetPx: Int,
+    normalZeroQueryEnabled: Boolean = false,
 ): Int = keyboardBodyHeightPx + bottomInsetPx + maxOf(
     emptyCandidateHeightPx + shortcutToolbarHeightPx,
-    activeCandidateHeightPx + candidateTabHeightPx
+    activeCandidateHeightPx + candidateTabHeightPx,
+    // Next words can occupy the active strip while the independent toolbar is visible.
+    if (normalZeroQueryEnabled) activeCandidateHeightPx + shortcutToolbarHeightPx else 0,
 )
 
 /** Stable insets prevent candidate visibility changes from resizing or panning the editor. */
@@ -74,6 +77,31 @@ internal fun isCandidateStripActive(
     inputStringEmpty: Boolean,
     suggestionsSuppressed: Boolean = false
 ): Boolean = candidatesShown && !inputStringEmpty && !suggestionsSuppressed
+
+/**
+ * Whether the voice bar currently suppresses the candidate strip because no voice candidates
+ * are active. Fullscreen candidate expansion (`suggestionViewStatus == false`) does not hide
+ * the top candidate strip because row 1 remains anchored in `suggestionRecyclerView`.
+ */
+internal fun shouldHideCandidateStripForVoiceBar(
+    voiceBarActive: Boolean,
+    hasActiveVoiceBarCandidates: Boolean,
+): Boolean = voiceBarActive && !hasActiveVoiceBarCandidates
+
+/**
+ * Whether `suggestionRecyclerView` should be visible.
+ * Note that `suggestionViewStatus == false` represents fullscreen candidate expansion
+ * (`candidatesRowView` expanded over the keyboard) and must NOT hide `suggestionRecyclerView`.
+ */
+internal fun shouldShowSuggestionRecyclerView(
+    symbolKeyboardShown: Boolean,
+    voiceBarActive: Boolean,
+    hasActiveVoiceBarCandidates: Boolean,
+): Boolean = !symbolKeyboardShown &&
+    !shouldHideCandidateStripForVoiceBar(
+        voiceBarActive = voiceBarActive,
+        hasActiveVoiceBarCandidates = hasActiveVoiceBarCandidates,
+    )
 
 object CandidateStripPresentationPolicy {
 

@@ -367,6 +367,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:inputType="none"
+                    android:saveEnabled="false"
                     tools:text="削除" />
             </com.google.android.material.textfield.TextInputLayout>
 
@@ -385,6 +386,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:inputType="none"
+                    android:saveEnabled="false"
                     tools:text="My Keyboard" />
             </com.google.android.material.textfield.TextInputLayout>
 
@@ -403,6 +405,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:inputType="none"
+                    android:saveEnabled="false"
                     tools:text="Caps Lock" />
             </com.google.android.material.textfield.TextInputLayout>
 
@@ -421,83 +424,44 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:inputType="none"
+                    android:saveEnabled="false"
                     tools:text="My Keyboard" />
             </com.google.android.material.textfield.TextInputLayout>
 
-            <LinearLayout
-                android:id="@+id/key_icon_override_group"
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/long_press_action_layout"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:orientation="vertical"
-                android:visibility="gone"
-                tools:visibility="visible">
+                android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/key_icon_override_title"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/custom_key_icon_title"
-                    android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-                <LinearLayout
+                <AutoCompleteTextView
+                    android:id="@+id/long_press_action_spinner"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:hint="@string/custom_key_long_press_action"
+                    android:inputType="none"
+                    android:saveEnabled="false"
+                    tools:text="@string/custom_key_long_press_disabled" />
+            </com.google.android.material.textfield.TextInputLayout>
 
-                    <ImageView
-                        android:id="@+id/key_icon_preview"
-                        android:layout_width="48dp"
-                        android:layout_height="48dp"
-                        android:background="@drawable/recyclerview_item_bg"
-                        android:contentDescription="@string/custom_key_icon_preview"
-                        android:padding="8dp"
-                        android:scaleType="centerInside" />
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/long_press_target_layout"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:visibility="gone">
 
-                    <TextView
-                        android:id="@+id/key_icon_status"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="12dp"
-                        android:layout_weight="1"
-                        android:text="@string/custom_key_icon_action_default"
-                        android:textAppearance="?attr/textAppearanceBodyMedium" />
-                </LinearLayout>
-
-                <LinearLayout
+                <AutoCompleteTextView
+                    android:id="@+id/long_press_target_spinner"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/button_choose_builtin_icon"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/custom_key_icon_choose_builtin" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/button_choose_image_icon"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:text="@string/custom_key_icon_choose_image" />
-                </LinearLayout>
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/button_clear_icon_override"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/custom_key_icon_clear" />
-            </LinearLayout>
+                    android:hint="@string/custom_keyboard_target_hint"
+                    android:inputType="none"
+                    android:saveEnabled="false" />
+            </com.google.android.material.textfield.TextInputLayout>
 
             <LinearLayout
                 android:id="@+id/circular_flick_editor_group"
@@ -638,7 +602,8 @@
                     android:id="@+id/special_flick_mappings_recycler_view"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:inputType="none" />
+                    android:inputType="none"
+                    android:saveEnabled="false" />
             </com.google.android.material.textfield.TextInputLayout>
 
             <com.google.android.material.textfield.TextInputLayout
@@ -658,40 +623,80 @@
                     android:saveEnabled="false" />
             </com.google.android.material.textfield.TextInputLayout>
 
-            <com.google.android.material.textfield.TextInputLayout
-                android:id="@+id/long_press_action_layout"
-                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+            <LinearLayout
+                android:id="@+id/key_icon_override_group"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="24dp"
-                android:visibility="gone">
+                android:layout_marginTop="16dp"
+                android:orientation="vertical"
+                android:visibility="gone"
+                tools:visibility="visible">
 
-                <AutoCompleteTextView
-                    android:id="@+id/long_press_action_spinner"
+                <TextView
+                    android:id="@+id/key_icon_override_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/custom_key_icon_title"
+                    android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:hint="@string/custom_key_long_press_action"
-                    android:inputType="none"
-                    android:saveEnabled="false"
-                    tools:text="@string/custom_key_long_press_disabled" />
-            </com.google.android.material.textfield.TextInputLayout>
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-            <com.google.android.material.textfield.TextInputLayout
-                android:id="@+id/long_press_target_layout"
-                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:visibility="gone">
+                    <ImageView
+                        android:id="@+id/key_icon_preview"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:background="@drawable/recyclerview_item_bg"
+                        android:contentDescription="@string/custom_key_icon_preview"
+                        android:padding="8dp"
+                        android:scaleType="centerInside" />
 
-                <AutoCompleteTextView
-                    android:id="@+id/long_press_target_spinner"
+                    <TextView
+                        android:id="@+id/key_icon_status"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:text="@string/custom_key_icon_action_default"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+                </LinearLayout>
+
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:hint="@string/custom_keyboard_target_hint"
-                    android:inputType="none"
-                    android:saveEnabled="false" />
-            </com.google.android.material.textfield.TextInputLayout>
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/button_choose_builtin_icon"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/custom_key_icon_choose_builtin" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/button_choose_image_icon"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="@string/custom_key_icon_choose_image" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/button_clear_icon_override"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/custom_key_icon_clear" />
+            </LinearLayout>
 
             <Button
                 android:id="@+id/button_done"

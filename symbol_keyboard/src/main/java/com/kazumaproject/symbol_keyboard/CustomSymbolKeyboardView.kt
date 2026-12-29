@@ -39,6 +39,7 @@ import com.google.android.material.imageview.ShapeableImageView
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.tabs.TabLayout
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyFaceDrawable
 import com.kazumaproject.core.ui.font.KeyboardFontAware
 import com.kazumaproject.core.ui.font.KeyboardFontApplicator
 import com.kazumaproject.core.ui.font.KeyboardFontGlyphDrawable
@@ -89,7 +90,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
     private var themeIconColor: Int = Color.GRAY
     private var themeSelectedIconColor: Int = Color.BLUE
     private var themeKeyBackgroundColor: Int = Color.LTGRAY
-    private var liquidGlassEnable: Boolean = false
+    private var keyAlpha = 255
 
     // Flag to check if custom theme is applied
     private var isCustomThemeApplied = false
@@ -137,8 +138,11 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
     private var clipboardItemLongClickListener: ClipboardItemLongClickListener? = null
     private var clipboardHistoryToggleListener: ClipboardHistoryToggleListener? = null
     private var defaultEmojiSkinToneChangeListener: ((String) -> Unit)? = null
+    private var modeSelectedListener: ((SymbolMode) -> Unit)? = null
     private var isClipboardHistoryEnabled: Boolean = false
     private var onDeleteFingerUpListener: (() -> Unit)? = null
+    private val deleteLongPressHandler = Handler(Looper.getMainLooper())
+    private var deleteLongPressRunnable: Runnable? = null
 
     init {
         inflate(context, R.layout.symbol_keyboard_main_layout, this)
@@ -225,19 +229,20 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         }
 
         deleteButton.apply {
-            val handler = Handler(Looper.getMainLooper())
             var isLongPressed = false
 
             val longPressRunnable = Runnable {
                 isLongPressed = true
                 deleteLongListener?.onLongClickListener()
             }
+            deleteLongPressRunnable = longPressRunnable
 
             setOnTouchListener { _, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         isLongPressed = false
-                        handler.postDelayed(
+                        deleteLongPressHandler.removeCallbacks(longPressRunnable)
+                        deleteLongPressHandler.postDelayed(
                             longPressRunnable,
                             ViewConfiguration.getLongPressTimeout().toLong()
                         )
@@ -245,7 +250,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
                     }
 
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        handler.removeCallbacks(longPressRunnable)
+                        deleteLongPressHandler.removeCallbacks(longPressRunnable)
                         if (isLongPressed) {
                             onDeleteFingerUpListener?.invoke()
                         } else {
@@ -267,6 +272,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
                 buildCategoryTabs()
                 categoryTab.getTabAt(0)?.select()
                 updateSymbolsForCategory(0)
+                modeSelectedListener?.invoke(currentMode)
             }
 
             override fun onTabUnselected(tab: TabLayout.Tab?) {}
@@ -287,7 +293,9 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
      * 動的にテーマカラーを適用するメソッド
      */
     // Capture the existing XML appearance before the first override, including tab geometry.
-    private class OriginalAppearance(val view: View) {
+    // Do NOT retain a strong reference to `view` here so WeakHashMap entries for recycled TabViews
+    // are reclaimed automatically.
+    private class OriginalAppearance(view: View) {
         val background = view.background
         val tint = view.backgroundTintList
         val padding = intArrayOf(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom)
@@ -300,7 +308,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         val textColors = (view as? TabLayout)?.tabTextColors
         val ripple = (view as? TabLayout)?.tabRippleColor
         val imageTint = (view as? android.widget.ImageView)?.imageTintList
-        fun restore() {
+        fun restore(view: View) {
             view.background = background
             view.backgroundTintList = tint
             view.setPadding(padding[0], padding[1], padding[2], padding[3])
@@ -312,7 +320,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
             (view as? android.widget.ImageView)?.let { it.clearColorFilter(); it.imageTintList = imageTint }
         }
     }
-    private val originalAppearance = mutableMapOf<View, OriginalAppearance>()
+    private val originalAppearance = java.util.WeakHashMap<View, OriginalAppearance>()
     private var themeRevision = 0
     private fun rememberAppearance(view: View) {
         originalAppearance.getOrPut(view) { OriginalAppearance(view) }
@@ -324,8 +332,11 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         skinTonePopup?.dismiss()
         keyboardSkinId = KeyboardSkinId.DEFAULT
         isCustomThemeApplied = false
-        liquidGlassEnable = false
-        originalAppearance.values.forEach { it.restore() }
+        keyAlpha = 255
+        originalAppearance.entries.toList().forEach { entry ->
+            val view = entry.key ?: return@forEach
+            entry.value?.restore(view)
+        }
         originalAppearance.clear()
         themeBackgroundColor = Color.WHITE
         themeIconColor = ContextCompat.getColor(context, com.kazumaproject.core.R.color.keyboard_icon_color)
@@ -348,6 +359,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         @ColorInt keyBackgroundColor: Int,
         liquidGlassEnable: Boolean,
         skinId: KeyboardSkinId = KeyboardSkinId.DEFAULT,
+        keyAlpha: Int = 255,
     ) {
         themeRevision++
         skinTonePopup?.dismiss()
@@ -359,7 +371,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         this.themeSelectedIconColor = selectedIconColor
         this.themeKeyBackgroundColor = keyBackgroundColor
         this.isCustomThemeApplied = true
-        this.liquidGlassEnable = liquidGlassEnable
+        this.keyAlpha = if (liquidGlassEnable) keyAlpha.coerceIn(0, 255) else 255
 
         // 1. 全体の背景色
         if (liquidGlassEnable) {
@@ -378,7 +390,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
             iconColor
         )
         val tabColorStateList = ColorStateList(states, colors)
-        val bgTintList = ColorStateList.valueOf(backgroundColor)
+        val bgTintList = ColorStateList.valueOf(if (liquidGlassEnable) Color.TRANSPARENT else backgroundColor)
 
         // 3. Category Tab の全体設定
         categoryTab.backgroundTintList = bgTintList
@@ -562,10 +574,10 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         // 通常時
         stateListDrawable.addState(
             intArrayOf(),
-            idleLayer
+            KeyFaceDrawable(idleLayer)
         )
 
-        return stateListDrawable
+        return stateListDrawable.apply { alpha = keyAlpha }
     }
 
     fun setOnDeleteButtonFingerUpListener(listener: () -> Unit) {
@@ -667,6 +679,12 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
     fun setOnDefaultEmojiSkinToneChangeListener(l: (String) -> Unit) {
         defaultEmojiSkinToneChangeListener = l
     }
+
+    fun setOnModeSelectedListener(listener: ((SymbolMode) -> Unit)?) {
+        modeSelectedListener = listener
+    }
+
+    fun isClipboardModeActive(): Boolean = currentMode == SymbolMode.CLIPBOARD
 
     fun setDefaultEmojiSkinTone(skinTone: String) {
         defaultEmojiSkinTone =
@@ -1032,7 +1050,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
             }
         }
 
-        KeyboardSkinRegistry.find(keyboardSkinId)?.let { skin ->
+        KeyboardSkinRegistry.find(keyboardSkinId.popupSkinId)?.let { skin ->
             content.background = skin.popupDrawable(resources, com.kazumaproject.core.ui.skin.PopupDirection.CENTER)
             skin.showPopup(content)
         }
@@ -1072,8 +1090,8 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         ).apply {
             isOutsideTouchable = true
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            elevation = if (keyboardSkinId == KeyboardSkinId.DEFAULT) dpToPx(8).toFloat() else 0f
-            if (keyboardSkinId != KeyboardSkinId.DEFAULT) animationStyle = 0
+            elevation = if (keyboardSkinId.popupSkinId == KeyboardSkinId.DEFAULT) dpToPx(8).toFloat() else 0f
+            if (keyboardSkinId.popupSkinId != KeyboardSkinId.DEFAULT) animationStyle = 0
             showAsDropDown(
                 anchor,
                 (anchor.width - content.measuredWidth) / 2,
@@ -1131,15 +1149,29 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         return Color.argb(a, r, g, b)
     }
 
-    fun release() {
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        deleteLongPressRunnable?.let(deleteLongPressHandler::removeCallbacks)
+        deleteLongPressHandler.removeCallbacksAndMessages(null)
         skinTonePopup?.dismiss()
         skinTonePopup = null
+        clipboardAdapter.dismissActivePopupMenu()
+    }
+
+    fun release() {
+        deleteLongPressRunnable?.let(deleteLongPressHandler::removeCallbacks)
+        deleteLongPressHandler.removeCallbacksAndMessages(null)
+        skinTonePopup?.dismiss()
+        skinTonePopup = null
+        clipboardAdapter.dismissActivePopupMenu()
+        originalAppearance.clear()
         pagingJob?.cancel()
         pagingJob = null
         lifecycleOwner = null
         returnListener = null
         deleteClickListener = null
         deleteLongListener = null
+        onDeleteFingerUpListener = null
         itemClickListener = null
         itemLongClickListener = null
         imageItemClickListener = null
@@ -1147,6 +1179,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         clipboardItemLongClickListener = null
         clipboardHistoryToggleListener = null
         defaultEmojiSkinToneChangeListener = null
+        modeSelectedListener = null
     }
 
     private fun dpToPx(dp: Int): Int {

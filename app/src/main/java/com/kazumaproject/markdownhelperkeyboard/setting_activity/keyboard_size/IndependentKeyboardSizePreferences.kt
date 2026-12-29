@@ -3,7 +3,7 @@ package com.kazumaproject.markdownhelperkeyboard.setting_activity.keyboard_size
 import android.content.SharedPreferences
 
 /** Size slots for keyboard types that previously shared another keyboard's settings. */
-enum class IndependentKeyboardSizeTarget { GOJUON, CUSTOM, SUMIRE, MORSE, ROMAJI }
+enum class IndependentKeyboardSizeTarget { GOJUON, CUSTOM, SUMIRE, MORSE, ROMAJI, ADAPTIVE_TENKEY, ADAPTIVE_QWERTY }
 
 /** Bottom margin is stored in screen pixels by the existing IME. Side margins and height are dp. */
 data class IndependentKeyboardSize(
@@ -20,7 +20,7 @@ class IndependentKeyboardSizePreferences(private val preferences: SharedPreferen
         migrate(preferences)
         val prefix = prefix(target, landscape)
         return IndependentKeyboardSize(
-            heightDp = preferences.int("${prefix}_height", 220),
+            heightDp = preferences.int(heightKey(target, landscape), 220),
             widthPercent = preferences.int("${prefix}_width", 100),
             bottomMarginPx = preferences.int("${prefix}_bottom", 0),
             marginStartDp = preferences.int("${prefix}_start", 0),
@@ -35,7 +35,7 @@ class IndependentKeyboardSizePreferences(private val preferences: SharedPreferen
         val previous = read(target, landscape)
         if (previous == value) return
         preferences.edit().apply {
-            if (previous.heightDp != value.heightDp) putInt("${prefix}_height", value.heightDp)
+            if (previous.heightDp != value.heightDp) putInt(heightKey(target, landscape), value.heightDp)
             if (previous.widthPercent != value.widthPercent) putInt("${prefix}_width", value.widthPercent)
             if (previous.bottomMarginPx != value.bottomMarginPx) putInt("${prefix}_bottom", value.bottomMarginPx)
             if (previous.marginStartDp != value.marginStartDp) putInt("${prefix}_start", value.marginStartDp)
@@ -46,10 +46,13 @@ class IndependentKeyboardSizePreferences(private val preferences: SharedPreferen
 
     companion object {
         const val KEY_PREFIX = "independent_keyboard_size_"
-        private const val MIGRATED_KEY = "independent_keyboard_size_v2_migrated"
+        private const val MIGRATED_KEY = "independent_keyboard_size_v3_migrated"
 
         private fun prefix(target: IndependentKeyboardSizeTarget, landscape: Boolean) =
             "$KEY_PREFIX${target.name.lowercase()}_${if (landscape) "landscape" else "portrait"}"
+
+        internal fun heightKey(target: IndependentKeyboardSizeTarget, landscape: Boolean) =
+            "${prefix(target, landscape)}_height"
 
         /** Snapshot legacy values once before either family can be edited independently. */
         @Synchronized
@@ -59,7 +62,7 @@ class IndependentKeyboardSizePreferences(private val preferences: SharedPreferen
             for (landscape in listOf(false, true)) {
                 val suffix = if (landscape) "_landscape_preference" else "_preference"
                 for (target in IndependentKeyboardSizeTarget.entries) {
-                    val base = if (target == IndependentKeyboardSizeTarget.ROMAJI) "qwerty_keyboard" else "keyboard"
+                    val base = if (target == IndependentKeyboardSizeTarget.ROMAJI || target == IndependentKeyboardSizeTarget.ADAPTIVE_QWERTY) "qwerty_keyboard" else "keyboard"
                     val legacy = IndependentKeyboardSize(
                         heightDp = preferences.int("${base}_height$suffix", 220),
                         widthPercent = preferences.int("${base}_width$suffix", 100),

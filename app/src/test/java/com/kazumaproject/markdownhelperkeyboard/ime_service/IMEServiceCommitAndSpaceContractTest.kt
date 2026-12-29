@@ -14,7 +14,8 @@ class IMEServiceCommitAndSpaceContractTest {
         )
 
         assertTrue(function.contains("dispatchDirectSpaceIfNeeded()"))
-        assertTrue(function.contains("commitRawTextAndInsertSpace(inputString.value, stringInTail.get())"))
+        assertTrue(function.contains("val committedReading = inputString.value"))
+        assertTrue(function.contains("commitRawTextAndInsertSpace(committedReading, stringInTail.get())"))
         assertTrue(function.contains("clearSuggestionStateAfterCommit()"))
         assertTrue(function.contains("resetFlagsEnterKeyNotHenkan()"))
     }

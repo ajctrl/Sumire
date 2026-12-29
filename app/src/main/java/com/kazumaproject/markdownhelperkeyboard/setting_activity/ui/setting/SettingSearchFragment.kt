@@ -31,8 +31,8 @@ class SettingSearchFragment : Fragment() {
     private var searchableDestinations: List<SettingDestination>? = null
     private var loadingUi: SettingsLoadingUi? = null
     private var searchJob: Job? = null
-    private lateinit var searchAdapter: SettingSearchAdapter
-    private lateinit var settingCardEditorController: SettingCardEditorController
+    private var searchAdapter: SettingSearchAdapter? = null
+    private var settingCardEditorController: SettingCardEditorController? = null
     private val searchScope: SettingSearchScope by lazy {
         arguments
             ?.getString(ARG_SEARCH_SCOPE)
@@ -51,15 +51,18 @@ class SettingSearchFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        settingCardEditorController = SettingCardEditorController(requireContext())
-        searchAdapter = SettingSearchAdapter(
-            editorController = settingCardEditorController,
+        ResponsiveSettingsLayout.applyCenteredMaxWidth(binding.settingSearchRoot)
+        val editorController = SettingCardEditorController(requireContext())
+        settingCardEditorController = editorController
+        val adapterInstance = SettingSearchAdapter(
+            editorController = editorController,
             onClick = ::handleSearchResultClick,
         )
+        searchAdapter = adapterInstance
 
         binding.settingSearchResultRecyclerView.apply {
             layoutManager = LinearLayoutManager(requireContext())
-            adapter = searchAdapter
+            adapter = adapterInstance
         }
         binding.settingSearchInput.addTextChangedListener(
             object : TextWatcher {
@@ -100,11 +103,15 @@ class SettingSearchFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        ResponsiveSettingsLayout.detach(_binding?.settingSearchRoot)
         searchJob?.cancel()
         searchJob = null
         searchableDestinations = null
         loadingUi = null
         binding.settingSearchResultRecyclerView.adapter = null
+        searchAdapter = null
+        settingCardEditorController?.dismissActiveDialog()
+        settingCardEditorController = null
         super.onDestroyView()
         _binding = null
     }
@@ -126,7 +133,7 @@ class SettingSearchFragment : Fragment() {
                 val results = settingsIo(SettingsLoadStage.SEARCH) {
                     SettingSearchIndex.search(context, visibleDestinations, query)
                 }
-                searchAdapter.submitList(results)
+                searchAdapter?.submitList(results)
 
                 when {
                     normalizedQuery.isBlank() -> {
@@ -200,9 +207,9 @@ class SettingSearchFragment : Fragment() {
             navigateTo(destination)
             return
         }
-        val handled = settingCardEditorController.handleClick(destination) {
-            searchAdapter.notifyDestinationChanged(destination)
-        }
+        val handled = settingCardEditorController?.handleClick(destination) {
+            searchAdapter?.notifyDestinationChanged(destination)
+        } == true
         if (!handled) {
             navigateTo(destination)
         }

@@ -1,17 +1,56 @@
 package com.kazumaproject.markdownhelperkeyboard.ime_service.image_effect
 
 import android.content.Context
+import android.graphics.Canvas
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
+import com.kazumaproject.core.domain.extensions.dpToPx
+import com.kazumaproject.core.ui.skin.KeyboardSceneHost
+import com.kazumaproject.markdownhelperkeyboard.R
+import com.kazumaproject.markdownhelperkeyboard.setting_activity.AppPreference
 import timber.log.Timber
 
 class InkTouchDispatchFrameLayout @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
-) : FrameLayout(context, attrs, defStyleAttr) {
+) : FrameLayout(context, attrs, defStyleAttr), KeyboardSceneHost {
+
+    override val stableSceneHeight: Int
+        get() {
+            // The touch layer spans only key rows. The image layer also includes candidates.
+            val body = findViewById<View>(R.id.keyboard_touch_effect_container) ?: return 0
+            val bodyHeight = body.layoutParams.height
+            if (bodyHeight <= 0) return 0
+            val portrait = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+            val stripDp = if (portrait) {
+                minOf(AppPreference.candidate_view_empty_height_dp ?: 60,
+                    AppPreference.candidate_view_height_dp ?: 60)
+            } else {
+                minOf(AppPreference.candidate_view_empty_height_dp_landscape ?: 60,
+                    AppPreference.candidate_view_height_dp_landscape ?: 60)
+            }
+            return bodyHeight + paddingBottom + context.dpToPx(stripDp)
+        }
+
+    private val skinFlow = SkinFlowController(this)
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        skinFlow.drawKeyGestures(canvas)
+    }
+
+    override fun onDetachedFromWindow() {
+        skinFlow.dismiss()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != View.VISIBLE) skinFlow.dismiss()
+    }
 
     private var keyboardTouchEffectMotionEventListener: ((MotionEvent) -> Unit)? = null
     private var fallbackTouchTarget: View? = null
@@ -59,13 +98,21 @@ class InkTouchDispatchFrameLayout @JvmOverloads constructor(
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         inputDispatchObserver?.invoke(ev, true)
-        return try { dispatchKeyboardTouchEvent(ev) } finally { inputDispatchObserver?.invoke(ev, false) }
+        return try {
+            val handled = dispatchKeyboardTouchEvent(ev)
+            // A parent won't deliver UP or CANCEL if no child or fallback accepted DOWN.
+            if (!handled && ev.actionMasked == MotionEvent.ACTION_DOWN) skinFlow.dismiss()
+            handled
+        } finally {
+            inputDispatchObserver?.invoke(ev, false)
+        }
     }
 
     private fun dispatchKeyboardTouchEvent(ev: MotionEvent): Boolean {
         if (!suppressTouchEffectMotionEvents) {
             runCatching {
                 keyboardTouchEffectMotionEventListener?.invoke(ev)
+                skinFlow.observe(ev)
             }.onFailure {
                 Timber.w(it, "Keyboard touch effect forwarding failed.")
             }
@@ -146,6 +193,7 @@ class InkTouchDispatchFrameLayout @JvmOverloads constructor(
         }
 
         val handledNormally = super.dispatchTouchEvent(ev)
+        if (handledNormally || ev.actionMasked != MotionEvent.ACTION_DOWN) skinFlow.observeKeys(ev)
         if (handledNormally) {
             if (target != null && isInsideCurrentTarget) {
                 rememberStableTarget(
@@ -184,7 +232,11 @@ class InkTouchDispatchFrameLayout @JvmOverloads constructor(
             source.rawY - source.y - fallbackTargetScreenY
         )
         val handled = try {
-            target.dispatchTouchEvent(transformed)
+            target.dispatchTouchEvent(transformed).also { accepted ->
+                if (accepted || source.actionMasked != MotionEvent.ACTION_DOWN) {
+                    skinFlow.observeKeys(transformed, target)
+                }
+            }
         } finally {
             transformed.recycle()
         }

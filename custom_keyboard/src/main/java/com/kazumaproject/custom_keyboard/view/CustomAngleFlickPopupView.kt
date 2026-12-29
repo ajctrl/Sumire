@@ -188,28 +188,45 @@ class CustomAngleFlickPopupView @JvmOverloads constructor(
     }
 
     private var skinId = KeyboardSkinId.DEFAULT
+    private var selectedTextColor: Int? = null
+    private var cachedSkinId: KeyboardSkinId? = null
+    private var cachedNormalCellDrawable: android.graphics.drawable.Drawable? = null
+    private var cachedSelectedCellDrawable: android.graphics.drawable.Drawable? = null
+    private val skinLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
     fun applyPopupViewStyle(style: com.kazumaproject.core.data.popup.PopupViewStyle) {
+        if (skinId != style.skinId) {
+            cachedSkinId = null
+            cachedNormalCellDrawable = null
+            cachedSelectedCellDrawable = null
+        }
         skinId = style.skinId
+        selectedTextColor = style.selectionTextColor
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
-        // These cells draw temporary drawables directly, so no Drawable.Callback owns their frames.
+        // These cells draw cached drawables directly, so no Drawable.Callback owns their frames.
         if (skinId == KeyboardSkinId.FEVER && com.kazumaproject.core.ui.skin.FeverKeyPulse.hasMotionSession && isShown) postInvalidateOnAnimation()
         super.onDraw(canvas)
         KeyboardSkinRegistry.find(skinId)?.let { skin ->
+            if (cachedSkinId != skinId) {
+                cachedSkinId = skinId
+                cachedNormalCellDrawable = skin.popupDrawable(resources, com.kazumaproject.core.ui.skin.PopupDirection.CENTER, false)
+                cachedSelectedCellDrawable = skin.popupDrawable(resources, com.kazumaproject.core.ui.skin.PopupDirection.CENTER, true)
+            }
             fun cell(label: String, x: Float, y: Float, selected: Boolean) {
                 if (label.isEmpty()) return
                 val half = centerCircleRadius
-                skin.popupDrawable(resources, com.kazumaproject.core.ui.skin.PopupDirection.CENTER, selected).apply {
+                val drawable = if (selected) cachedSelectedCellDrawable else cachedNormalCellDrawable
+                drawable?.apply {
                     setBounds((x - half).toInt(), (y - half).toInt(), (x + half).toInt(), (y + half).toInt())
                     draw(canvas)
                 }
-                val labelPaint = Paint(textPaint).apply {
-                    color = if (selected) skin.palette.selectionText else skin.palette.text
-                    typeface = Typeface.DEFAULT
-                }
-                canvas.drawText(label, x, y - (labelPaint.ascent() + labelPaint.descent()) / 2, labelPaint)
+                skinLabelPaint.set(textPaint)
+                skinLabelPaint.color = if (selected) skin.palette.selectionText else skin.palette.text
+                skinLabelPaint.typeface = Typeface.DEFAULT
+                canvas.drawText(label, x, y - (skinLabelPaint.ascent() + skinLabelPaint.descent()) / 2, skinLabelPaint)
             }
             targetPositions.forEach { (direction, position) ->
                 if (isFullUIModeActive || currentFlickDirection == direction) {
@@ -239,6 +256,7 @@ class CustomAngleFlickPopupView @JvmOverloads constructor(
                     canvas.drawPath(path, paint)
                     canvas.drawPath(path, separatorPaint)
 
+                    textPaint.color = selectedTextColor.takeIf { isSelected } ?: colorTheme.textColor
                     val text = characterMap[direction].toDisplayLabel()
                     val pos = targetPositions[direction] ?: centerPoint
                     if (direction == mapSwitchDirection && showMapSwitchLabel) {
@@ -259,6 +277,7 @@ class CustomAngleFlickPopupView @JvmOverloads constructor(
         val centerPaint = if (isCenterSelected) centerHighlightPaint else centerCirclePaint
         canvas.drawCircle(centerPoint.x, centerPoint.y, centerCircleRadius, centerPaint)
 
+        textPaint.color = selectedTextColor.takeIf { isCenterSelected } ?: colorTheme.textColor
         val centerText = characterMap[currentFlickDirection].toDisplayLabel()
             .ifEmpty { characterMap[CircularFlickDirection.TAP].toDisplayLabel() }
         drawCenteredText(canvas, centerText, centerPoint.x, centerPoint.y)

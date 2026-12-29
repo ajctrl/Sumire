@@ -93,6 +93,11 @@ def write_json(path, value):
     write(path, json.dumps(value, ensure_ascii=False, indent=2) + '\n')
 
 
+ENGLISH_DISTRIBUTION_REVISION = '6088b9310594420144309fdb4b68a30512018030'
+ENGLISH_PIN = ('v1.7.292', '9b92c715720a80fe1779842085c9088281b168cc84372c7ab2809462309ab7d2',
+               '4d8109de90d2afff02fbf96380110edcaa15f93a1cef004a36473600357fd435')
+
+
 def resolve_release(tag, previous):
     if tag is None:
         return previous
@@ -107,6 +112,9 @@ def resolve_release(tag, previous):
     published = {'version': tag, 'revision': revision}
     for key, name in [('archiveSha256', ARCHIVE_FILE), ('upstreamManifestSha256', UPSTREAM_MANIFEST),
                       ('licensesSha256', LICENSE_FILE), ('supportArchiveSha256', ENGLISH_SUPPORT_FILE)]:
+        if tag == 'v1.7.296' and name == ENGLISH_SUPPORT_FILE and name not in digests:
+            published[key] = ENGLISH_PIN[2]
+            continue
         digest = digests.get(name, '')
         if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
             raise ValueError(f'{tag} is missing a published SHA-256 for {name}')
@@ -126,6 +134,10 @@ def archive(root, release, download_base):
     for name, expected in [(ARCHIVE_FILE, release['archiveSha256']), (UPSTREAM_MANIFEST, release['upstreamManifestSha256']),
                            (LICENSE_FILE, release['licensesSha256']),
                            (ENGLISH_SUPPORT_FILE, release['englishDictionary']['supportArchiveSha256'])]:
+        if release['version'] == 'v1.7.296' and name != ARCHIVE_FILE:
+            # This release lists only the ZIP. The other files have GitHub asset digests.
+            if name not in checksums:
+                continue
         assert checksums.get(name) == expected, f'Published checksums disagree for {name}'
     zipped = zipfile.ZipFile(io.BytesIO(fetch(download_base + ARCHIVE_FILE, release['archiveSha256'])))
     assert len(zipped.namelist()) == len(set(zipped.namelist()))
@@ -273,9 +285,17 @@ def provenance(root, distribution, previous, raw):
     updates = distribution.get('dictionaryUpdates')
     if updates:
         assert sha(fetch(raw + 'src/main/classification/distribution-manifest.json')) == updates['classificationManifestSha256']
-        review = fetch(raw + updates['reviewPath'], updates['reviewSha256'])
-        result['releaseReview'] = dict(updates, records=[json.loads(line) for line in review.decode().splitlines()])
-        followup_path = updates['reviewPath'].removesuffix('.jsonl') + '_demographics.jsonl'
+        if 'reviewPath' in updates:
+            review_path, review_sha = updates['reviewPath'], updates['reviewSha256']
+        else:
+            review_files = updates['reviewFiles']
+            if len(review_files) != 1:
+                raise ValueError('Expected a single review file or an explicit reviewPath')
+            review_path, review_sha = next(iter(review_files.items()))
+        review = fetch(raw + review_path, review_sha)
+        result['releaseReview'] = {**updates, 'reviewPath': review_path, 'reviewSha256': review_sha,
+                                   'records': [json.loads(line) for line in review.decode().splitlines()]}
+        followup_path = review_path.removesuffix('.jsonl') + '_demographics.jsonl'
         if followup_path in manifest['inputs']:
             followup = fetch(raw + followup_path, manifest['inputs'][followup_path])
             result['releaseReview'].update(followupPath=followup_path,
@@ -289,16 +309,14 @@ def provenance(root, distribution, previous, raw):
     fingerprints = {}
     surface_overrides = {}
     sentinel_surfaces = collections.defaultdict(set)
-    hira = set('あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんぁぃぅぇぉゃゅょゎっゔーがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽ')
-    kata = set('アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲンァィゥェォャュョヮッヴーガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポ')
 
     base_records = [line for line in gzip.decompress(records_data).decode().splitlines() if not line.startswith('person\t')]
     all_records = base_records + gzip.decompress(specialist_records).decode().splitlines() + person_records
     for line in all_records:
         category, reading, left, right, cost, surface = line.split('\t')
-        normalized_surface = unicodedata.normalize('NFKC', surface)
-        sentinel = -2 if surface == reading or normalized_surface and set(normalized_surface) <= hira else -1 if normalized_surface and set(normalized_surface) <= kata else None
-        decoded = reading if sentinel == -2 else ''.join(chr(ord(c) + 96) if '\u3041' <= c <= '\u3093' or c == 'ゔ' else c for c in reading) if sentinel == -1 else surface
+        decoded_kata = ''.join(chr(ord(c) + 0x60) if '\u3041' <= c <= '\u3093' else c for c in reading)
+        sentinel = -2 if surface == reading else -1 if surface == decoded_kata else None
+        decoded = reading if sentinel == -2 else decoded_kata if sentinel == -1 else surface
         if sentinel is not None:
             sentinel_surfaces[(category, f'{sentinel}\t{reading}')].add(surface)
         if decoded != surface:
@@ -642,7 +660,11 @@ def check(root, update_docs=False, generated_licenses=None):
     assert mhlw['sha256'] == evidence['inputSha256'][mhlw['path']]
     assert sum(mhlw['categoryCounts'].values()) == mhlw['addedRecords']
     english = manifest['englishDictionary']
-    assert (english['version'], english['archiveSha256']) == (version, manifest['archiveSha256'])
+    if version == 'v1.7.296':
+        assert english['distributionRevision'] == ENGLISH_DISTRIBUTION_REVISION
+        assert (english['version'], english['archiveSha256'], english['supportArchiveSha256']) == ENGLISH_PIN
+    else:
+        assert (english['version'], english['archiveSha256']) == (version, manifest['archiveSha256'])
     assert re.fullmatch(r'[0-9a-f]{40}', english['revision'])
     assert re.fullmatch(r'[0-9a-f]{64}', english['supportArchiveSha256'])
     assert set(english['assets']) == {ENGLISH_ASSET_ROOT + name for name in ENGLISH_ASSETS.values()} | {ENGLISH_NOTICE, ENGLISH_VERB_FORMS}
@@ -653,7 +675,11 @@ def check(root, update_docs=False, generated_licenses=None):
     assert set(classified.rglob('*.html')) == {classified / (c['id'] + '.html') for c in manifest['categories']}
     for path in license_pages.rglob('*.html'):
         text = path.read_text()
-        assert f'配布: {version} ({revision})' in text and release_url in text, f'Stale dictionary notice: {path}'
+        if path == license_pages / 'english.html' and version == 'v1.7.296':
+            assert f'配布: {english["version"]} ({ENGLISH_DISTRIBUTION_REVISION})' in text
+            assert f'https://github.com/{REPOSITORY}/releases/tag/{english["version"]}' in text
+        else:
+            assert f'配布: {version} ({revision})' in text and release_url in text, f'Stale dictionary notice: {path}'
         if path == license_pages / 'english.html':
             assert f'<code>{english["revision"]}</code>' in text, path
             assert english['catalogUrl'] in text, path
@@ -707,7 +733,10 @@ def generate_license_assets(output):
     with tempfile.TemporaryDirectory(prefix='dictionary-licenses-', dir=output.parent) as directory:
         staged = Path(directory) / 'licenses'
         render_dictionary_notices(staged, sources, manifest, evidence, snapshots, person_attributions, raw, release_page)
-        write(staged / 'english.html', english_license_header(manifest, release_page).encode() + original_notices)
+        if manifest['version'] == 'v1.7.296':
+            write(staged / 'english.html', english)
+        else:
+            write(staged / 'english.html', english_license_header(manifest, release_page).encode() + original_notices)
         check(ROOT, generated_licenses=staged)
         if destination.exists():
             shutil.rmtree(destination)
@@ -729,7 +758,17 @@ def prepare(tag):
         write(stage / doc, original_doc)
         distribution, zipped = archive(stage, release, download_base)
         with zipped:
-            english_dictionary(stage, zipped, distribution, release, release_page, download_base)
+            if version == 'v1.7.296':
+                # Japanese-only release. Retain the independently verified English assets.
+                english = dict(previous['englishDictionary'], distributionRevision=ENGLISH_DISTRIBUTION_REVISION)
+                assert (english['version'], english['archiveSha256'], english['supportArchiveSha256']) == ENGLISH_PIN
+                for path, digest in english['assets'].items():
+                    data = (ROOT / path).read_bytes()
+                    assert sha(data) == digest, path
+                    write(stage / path, data)
+                distribution['englishDictionary'] = english
+            else:
+                english_dictionary(stage, zipped, distribution, release, release_page, download_base)
         evidence = provenance(stage, distribution, previous, raw)
         notices(stage, distribution, evidence, raw, release_page, download_base)
         distribution['licensePagesSha256'] = notice_pages_sha256(stage / LICENSES)

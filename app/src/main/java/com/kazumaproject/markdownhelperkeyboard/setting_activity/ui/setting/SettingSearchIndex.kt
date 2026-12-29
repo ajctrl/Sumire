@@ -5,7 +5,9 @@ import android.content.res.Configuration
 import android.content.res.XmlResourceParser
 import androidx.annotation.IdRes
 import androidx.annotation.XmlRes
+import com.kazumaproject.markdownhelperkeyboard.joint_ime.CandidateRerankerProvider
 import com.kazumaproject.markdownhelperkeyboard.R
+import com.kazumaproject.markdownhelperkeyboard.learning.SpecialCandidateKind
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.AppPreference
 import com.kazumaproject.markdownhelperkeyboard.variant.AppVariantConfig
 import org.xmlpull.v1.XmlPullParser
@@ -41,7 +43,7 @@ object SettingSearchIndex {
         "external_mozc_prediction_enable_preference" to "外部Mozc辞書",
         "flick_input_only_preference" to "フリック・トグル入力",
         "floating_cursor_enabled" to "カーソル・トラックパッドフロート",
-        "henkan_delete_key_action_preference" to "候補ハイライト時の削除キー動作",
+        "henkan_delete_tap_action" to "候補選択中の削除キーで前の候補に戻す",
         "hide_candidate_password_preference" to "パスワード入力時の変換候補",
         "incremental_conversion_session_preference" to "セッション型変換エンジン",
         "japanese_prediction_enable_preference" to "日本語の予測変換",
@@ -67,6 +69,7 @@ object SettingSearchIndex {
         "shortcut_toolbar_integrated_in_suggestion_preference" to "ショートカットを候補欄に統合",
         "shortcut_toolbar_visibility_preference" to "ショートカットツールバー",
         "show_learned_candidates_in_incognito_preference" to "シークレットモード中の学習済み候補",
+        "sumire_english_shift_mode_preference" to "英語入力のシフトキー",
         "sumire_keymap_guide_english" to "英語モードのキーガイド",
         "sumire_keymap_guide_japanese" to "日本語モードのキーガイド",
         "sumire_keymap_guide_number" to "数字モードのキーガイド",
@@ -75,6 +78,7 @@ object SettingSearchIndex {
         "symbol_emoji_prediction_enable_preference" to "記号・絵文字・顔文字",
         "system_dictionary_prediction_enable_preference" to "システム辞書の予測変換",
         "system_user_dictionary_prediction_enable_preference" to "システムユーザー辞書",
+        "tenkey_english_shift_mode_preference" to "英語入力のシフトキー",
         "tenkey_keymap_guide" to "日本語モードのキーガイド",
         "tenkey_keymap_guide_english" to "英語モードのキーガイド",
         "tenkey_keymap_guide_number" to "数字モードのキーガイド",
@@ -89,6 +93,35 @@ object SettingSearchIndex {
     )
 
     private val extraKeywordsByKey = mapOf(
+        AppPreference.CONVERSION_KEEP_COMPOSING_TEXT_KEY to listOf(
+            "iPhone", "iOS", "composingText", "未確定文字", "確定まで", "入力欄", "変換キー",
+            "次候補", "プレビュー", "書き換えない", "そのまま", "既存優先",
+            "keep composing", "composing text", "preview", "confirm", "iphone",
+        ),
+        "henkan_delete_tap_action" to listOf(
+            "候補ハイライト時の削除キー動作", "変換解除", "変換モード", "変換を取り消す", "長押し", "前の候補",
+            "cancel conversion", "previous candidate", "long press",
+        ),
+        "candidate_fullscreen_button_visibility_preference" to listOf(
+            "fullscreen", "full screen", "expand", "button", "arrow", "candidate",
+            "全画面", "展開", "ボタン", "矢印", "下矢印", "候補一覧", "変換候補", "切り替え",
+        ),
+        "zero_query_display_as_normal_candidate_preference" to listOf(
+            "zero query", "next word", "normal candidate", "toggle", "legacy",
+            "後続語", "続きの候補", "通常候補", "通常の変換候補", "従来", "トグル", "切り替え",
+        ),
+        "zero_query_toggle_visibility_preference" to listOf(
+            "zero query", "next word", "toggle", "shortcut toolbar", "icon", "hide",
+            "後続語", "続きの候補", "切り替え", "切替", "アイコン", "非表示", "ショートカット", "ツールバー",
+        ),
+        "zero_query_include_particles_and_punctuation_preference" to listOf(
+            "zero query", "next word", "particle", "punctuation", "period", "comma", "gboard",
+            "後続語", "続きの候補", "助詞", "句読点", "句点", "読点", "は", "が", "を", "まる", "てん",
+        ),
+        "learn_dictionary_strength_preference" to listOf(
+            "learning", "learn", "strength", "dictionary", "high", "medium", "low", "off",
+            "学習", "学習辞書", "学習の強さ", "高", "中", "低", "なし",
+        ),
         "floating_keyboard_hide_button_position" to listOf(
             "floating", "hide", "arrow", "position", "フローティング", "下向き矢印", "やじるし", "隠す", "位置",
         ),
@@ -156,6 +189,8 @@ object SettingSearchIndex {
         R.id.voiceInputPreferenceFragment,
         R.id.candidateConversionPreferenceFragment,
         R.id.conversionEnginePreferenceFragment,
+        R.id.optimizationPreferenceFragment,
+        R.id.nazunaPreferenceFragment,
         R.id.utilityCandidatePreferenceFragment,
         R.id.aiConversionPreferenceFragment,
         R.id.operationFeedbackPreferenceFragment,
@@ -242,6 +277,10 @@ object SettingSearchIndex {
             }
         val xmlItems = legacySources(context).flatMap { source ->
             readLegacyPreferenceXml(context, source)
+        }.filterNot {
+            // Keep live conversion search results and saved shortcuts in the conversion engine tab.
+            it.legacyTarget?.tabKey == SettingTabRegistry.TAB_OPTIMIZATION &&
+                it.key in setOf("live_conversion_preference", "live_conversion_start_length_preference")
         }
         val feverItem = if (SettingDestinations.isFeverSelected(context)) SettingDestinations.destination(
             key = "fever_settings",
@@ -442,6 +481,9 @@ object SettingSearchIndex {
         add(PreferenceXmlSource(R.xml.pref_utility_candidate, R.id.utilityCandidatePreferenceFragment, SettingCategory.CONVERSION_ENGINE))
         add(PreferenceXmlSource(R.xml.pref_dictionary, R.id.dictionaryPreferenceFragment, SettingCategory.DICTIONARY))
         add(PreferenceXmlSource(R.xml.pref_ai_conversion, R.id.aiConversionPreferenceFragment, SettingCategory.AI_CONVERSION))
+        if (CandidateRerankerProvider.isSupported) {
+            add(PreferenceXmlSource(R.xml.pref_nazuna, R.id.nazunaPreferenceFragment, SettingCategory.NAZUNA))
+        }
         if (AppVariantConfig.hasZenz) {
             add(PreferenceXmlSource(R.xml.pref_zenz, R.id.zenzPreferenceFragment, SettingCategory.AI_CONVERSION))
         }
@@ -453,6 +495,8 @@ object SettingSearchIndex {
         add(PreferenceXmlSource(R.xml.pref_general_info, R.id.generalInfoPreferenceFragment, SettingCategory.APP_INFO))
         add(PreferenceXmlSource(R.xml.pref_advanced, R.id.advancedPreferenceFragment, SettingCategory.ADVANCED))
         add(PreferenceXmlSource(R.xml.pref_kana, R.id.kanaPreferenceFragment, SettingCategory.INPUT_METHOD))
+        add(PreferenceXmlSource(R.xml.pref_fit_tenkey, R.id.fitTenkeyPreferenceFragment, SettingCategory.INPUT_METHOD))
+        add(PreferenceXmlSource(R.xml.pref_fit_qwerty, R.id.fitQwertyPreferenceFragment, SettingCategory.INPUT_METHOD))
         add(PreferenceXmlSource(R.xml.pref_morse, R.id.morsePreferenceFragment, SettingCategory.MORSE))
         add(PreferenceXmlSource(R.xml.pref_gojuon, R.id.gojuonPreferenceFragment, SettingCategory.INPUT_METHOD))
         add(PreferenceXmlSource(R.xml.pref_qwerty, R.id.qwertyPreferenceFragment, SettingCategory.INPUT_METHOD))
@@ -484,6 +528,7 @@ object SettingSearchIndex {
             SettingTabRegistry.TAB_TEXT_MACRO -> SettingCategory.TEXT_MACRO
             SettingTabRegistry.TAB_MORSE -> SettingCategory.MORSE
             SettingTabRegistry.TAB_VOICE_INPUT -> SettingCategory.VOICE_INPUT
+            SettingTabRegistry.TAB_NAZUNA -> SettingCategory.NAZUNA
             SettingTabRegistry.TAB_ZENZ,
             SettingTabRegistry.TAB_GEMMA -> SettingCategory.AI_CONVERSION
             SettingTabRegistry.TAB_COMMON -> SettingCategory.ADVANCED
@@ -518,8 +563,15 @@ object SettingSearchIndex {
                             val summary = readSummary(context, parser)
                             val isOfficial = source.xmlRes in setOf(R.xml.pref_common_legacy, R.xml.pref_theme, R.xml.pref_conversion_engine, R.xml.pref_candidate_display)
                             val classified = key.startsWith("optional_bundled_enabled_CLASSIFIED_")
-                            val destinationId = if (classified) R.id.classifiedDictionarySettingsFragment else if (isOfficial) source.destinationId else
-                                SettingDestinations.routeDestinationId(key) ?: source.destinationId
+                            // The common screen starts with direct shortcuts, followed by section headings.
+                            // Only children of those sections should open the section editor.
+                            val commonShortcut = source.xmlRes == R.xml.pref_common_legacy &&
+                                parser.depth == 2 && key.startsWith("setting_route_")
+                            val destinationId = when {
+                                classified -> R.id.classifiedDictionarySettingsFragment
+                                isOfficial && !commonShortcut -> source.destinationId
+                                else -> SettingDestinations.routeDestinationId(key) ?: source.destinationId
+                            }
                             val highlightKey =
                                 key.takeIf {
                                     classified || (destinationId == source.destinationId &&
@@ -572,6 +624,7 @@ object SettingSearchIndex {
                             !key.isNullOrBlank() &&
                             isVisibleInCurrentVariant(key) &&
                             (!key.startsWith("setting_route_") || key == "setting_route_utility_candidates") &&
+                            !key.startsWith("setting_management_") &&
                             !key.startsWith("settings_theme_enable_") &&
                             !key.startsWith("settings_theme_unavailable_") &&
                             !key.startsWith("settings_engine_enable_") &&
@@ -627,6 +680,10 @@ object SettingSearchIndex {
             }
             if (key.startsWith("live_conversion_candidate_yomi_")) add("settings_theme_enable_live_conversion_link")
             if (key == "composing_guide_show_live_reading" || key == "composing_guide_text_size_setting") add("settings_theme_enable_composing_guide_link")
+            if (key == "learn_first_candidate_dictionary_preference" ||
+                key == "learn_dictionary_allow_mixed_symbols_numbers_preference" ||
+                SpecialCandidateKind.entries.any { key == it.enabledKey || key == it.standaloneKey }
+            ) add("learn_dictionary_strength_preference")
             if (key in setOf("enable_prediction_search_learn_dictionary_preference", "learn_prediction_preference", "learn_dictionary_prediction_candidate_limit_preference")) add("settings_engine_enable_learning_dictionary_link")
             if (key in setOf("user_dictionary_prefix_match_number", "user_dictionary_prediction_candidate_limit_preference")) add("settings_engine_enable_user_dictionary_link")
             if (key.startsWith("keyboard_touch_effect_") && key != "keyboard_touch_effect_type_preference") {
@@ -659,6 +716,10 @@ object SettingSearchIndex {
                 add(AppPreference.VOICE_INPUT_ENGINE_KEY)
                 add(AppPreference.VOICE_INPUT_MODEL_KEY)
                 add(AppPreference.VOICE_INPUT_BACKEND_KEY)
+                add(AppPreference.VOICE_INPUT_UI_STYLE_KEY)
+                add(AppPreference.VOICE_INPUT_CONTINUOUS_LISTENING_KEY)
+                add(AppPreference.VOICE_INPUT_READING_CANDIDATES_ENABLED_KEY)
+                add(AppPreference.VOICE_INPUT_KEYBOARD_AUTO_START_KEY)
                 add(AppPreference.VOICE_INPUT_SPACE_REPLACEMENT_ENABLED_KEY)
                 add(AppPreference.VOICE_INPUT_SPACE_REPLACEMENT_KEY)
                 add(AppPreference.VOICE_INPUT_SPACE_CUSTOM_TEXT_KEY)
@@ -670,6 +731,13 @@ object SettingSearchIndex {
 
     private fun isVisibleInCurrentVariant(key: String): Boolean =
         when (key) {
+            "setting_route_nazuna_preferences",
+            "enable_joint_ime_reranker_preference",
+            "joint_ime_reranker_style_preference",
+            "joint_ime_reranker_threads_preference",
+            "joint_ime_reranker_max_candidates_preference" -> CandidateRerankerProvider.isSupported
+            "conversion_key_long_press_ai_conversion_preference" ->
+                CandidateRerankerProvider.isSupported || AppVariantConfig.hasZenz
             "setting_route_zenz_preferences" -> AppVariantConfig.hasZenz
             "setting_route_gemma_preferences" -> AppVariantConfig.hasGemma
             else -> true
@@ -690,6 +758,8 @@ object SettingSearchIndex {
                 .any { it.preferenceKey == key }) return fallback
         // Open the shared screen so replacement/custom-text dependencies also apply to search/favorites.
         if (destinationId == R.id.voiceInputPreferenceFragment) return fallback
+        // Keep the learning strength and parent-switch dependencies in effect when searching.
+        if (SpecialCandidateKind.entries.any { it.enabledKey == key || it.standaloneKey == key }) return fallback
 
         val simpleTagName = parser.name.substringAfterLast('.')
         return when (simpleTagName) {

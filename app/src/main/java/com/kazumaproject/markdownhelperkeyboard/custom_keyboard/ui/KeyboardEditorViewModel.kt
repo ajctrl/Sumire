@@ -44,7 +44,9 @@ import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.ui.placement.Pla
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.ui.placement.PlacementOperation
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.ui.placement.PlacementPreviewStatus
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.ui.placement.PlacementStrategy
+import com.kazumaproject.markdownhelperkeyboard.custom_romaji.database.RomajiMapEntity
 import com.kazumaproject.markdownhelperkeyboard.repository.KeyboardRepository
+import com.kazumaproject.markdownhelperkeyboard.repository.RomajiMapRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,6 +67,9 @@ data class EditorUiState(
     val navigateBack: Boolean = false,
     val duplicateNameError: Boolean = false,
     val isRomaji: Boolean = false,
+    val romajiMapId: Long? = null,
+    val availableRomajiMaps: List<RomajiMapEntity> = emptyList(),
+    val availableRomajiMapsLoaded: Boolean = false,
     val isDirectMode: Boolean = false,
     val editorMode: KeyboardEditorMode = KeyboardEditorMode.Normal,
     val placementCursor: PlacementCursor? = null,
@@ -79,12 +84,20 @@ data class EditorUiState(
     val showRowColumnDeleteButtons: Boolean = true
 )
 
+internal val EditorUiState.placementSpan: GridSpan
+    get() = when (val mode = editorMode) {
+        is KeyboardEditorMode.PlacingNewKey -> mode.span
+        is KeyboardEditorMode.PlacingSpacer -> mode.span
+        is KeyboardEditorMode.MovingExistingItem, KeyboardEditorMode.Normal -> placementCursor?.span ?: GridSpan(1, 1)
+    }
+
 data class LayoutTemplate(val nameResId: Int, val layout: KeyboardLayout)
 
 private data class EditorContentSnapshot(
     val name: String,
     val layout: KeyboardLayout,
     val isRomaji: Boolean,
+    val romajiMapId: Long?,
     val isDirectMode: Boolean
 )
 
@@ -96,13 +109,24 @@ private fun EditorUiState.contentSnapshot(): EditorContentSnapshot =
         name = name,
         layout = layout,
         isRomaji = isRomaji,
+        romajiMapId = romajiMapId,
         isDirectMode = isDirectMode
     )
 
 @HiltViewModel
-class KeyboardEditorViewModel @Inject constructor(
+class KeyboardEditorViewModel internal constructor(
     private val repository: KeyboardRepository,
+    private val romajiMapRepository: RomajiMapRepository?,
+    unitTestMarker: Unit = Unit
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        repository: KeyboardRepository,
+        romajiMapRepository: RomajiMapRepository
+    ) : this(repository, romajiMapRepository, Unit)
+
+    constructor(repository: KeyboardRepository) : this(repository, null, Unit)
 
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState = _uiState.asStateFlow()
@@ -112,6 +136,30 @@ class KeyboardEditorViewModel @Inject constructor(
     private var isButtonDeletionWarningSuppressed = false
     private val placementSolver = FlexiblePlacementSolver()
     private val placementNavigator = InsertionTargetNavigator()
+
+    init {
+        romajiMapRepository?.let { repo ->
+            viewModelScope.launch {
+                runCatching { repo.createDefaultMapIfNotExist() }
+                    .onFailure { Timber.w(it, "Failed to ensure default Romaji map in editor") }
+                repo.getAllMaps().collect { maps ->
+                    _uiState.update { state ->
+                        val resolvedId = state.romajiMapId?.takeIf { id -> maps.any { it.id == id } }
+                        if (resolvedId != state.romajiMapId &&
+                            initialContent?.romajiMapId == state.romajiMapId
+                        ) {
+                            initialContent = initialContent?.copy(romajiMapId = resolvedId)
+                        }
+                        state.copy(
+                            availableRomajiMaps = maps,
+                            availableRomajiMapsLoaded = true,
+                            romajiMapId = resolvedId
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     val availableTemplates: List<LayoutTemplate> = listOf(
         LayoutTemplate(
@@ -169,12 +217,18 @@ class KeyboardEditorViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true) }
             val layoutName = repository.getLayoutName(id) ?: "名称未設定"
             val loadedLayout = repository.getFullLayout(id).first()
-            val loadedState = _uiState.value.copy(
+            val currentState = _uiState.value
+            val resolvedRomajiMapId = loadedLayout.romajiMapId?.takeIf { targetId ->
+                !currentState.availableRomajiMapsLoaded ||
+                    currentState.availableRomajiMaps.any { it.id == targetId }
+            }
+            val loadedState = currentState.copy(
                 layoutId = id,
                 name = layoutName,
                 layout = loadedLayout,
                 isLoading = false,
                 isRomaji = loadedLayout.isRomaji,
+                romajiMapId = resolvedRomajiMapId,
                 isDirectMode = loadedLayout.isDirectMode
             )
             _uiState.value = loadedState
@@ -196,6 +250,7 @@ class KeyboardEditorViewModel @Inject constructor(
             ),
             isLoading = false,
             isRomaji = false,
+            romajiMapId = null,
             isDirectMode = false
         )
         _uiState.value = newState
@@ -222,7 +277,8 @@ class KeyboardEditorViewModel @Inject constructor(
             //       現在の UI state を渡すだけでよい。
             val layoutToSave = currentState.layout.copy(
                 isRomaji = currentState.isRomaji,
-                isDirectMode = currentState.isDirectMode
+                isDirectMode = currentState.isDirectMode,
+                romajiMapId = currentState.romajiMapId
             ).canonicalizeIfFlexible()
 
             val saveResult = runCatching {
@@ -241,13 +297,6 @@ class KeyboardEditorViewModel @Inject constructor(
                     _uiState.update { it.copy(navigateBack = true) }
                 }
         }
-    }
-
-    fun onCancelEditing() {
-        currentEditingId = null
-        initialContent = null
-        isButtonDeletionWarningSuppressed = false
-        _uiState.value = EditorUiState()
     }
 
     fun hasUnsavedChanges(): Boolean {
@@ -804,7 +853,7 @@ class KeyboardEditorViewModel @Inject constructor(
         val placementTarget = adjustHalfRowHalfCellTarget(state, safeTarget, mode)
         val cursor = PlacementCursor(
             target = placementTarget,
-            span = mode.span(),
+            span = state.placementSpan,
             policy = mode.policy(),
             source = source
         )
@@ -966,16 +1015,6 @@ class KeyboardEditorViewModel @Inject constructor(
             id = "spacer_${UUID.randomUUID()}",
             placement = GridPlacement(0, 0, span.rowSpanUnits, span.columnSpanUnits)
         )
-
-    private fun KeyboardEditorMode.span(): GridSpan = when (this) {
-        KeyboardEditorMode.Normal -> GridSpan(1, 1)
-        is KeyboardEditorMode.PlacingNewKey -> span
-        is KeyboardEditorMode.PlacingSpacer -> span
-        is KeyboardEditorMode.MovingExistingItem -> {
-            val item = _uiState.value.layout.items.first { it.id == itemId }
-            GridSpan(item.placement.rowSpanUnits, item.placement.columnSpanUnits)
-        }
-    }
 
     private fun KeyboardEditorMode.policy(): InsertionPolicy = when (this) {
         KeyboardEditorMode.Normal -> InsertionPolicy.Auto2D
@@ -1589,6 +1628,10 @@ class KeyboardEditorViewModel @Inject constructor(
         _uiState.update { it.copy(isRomaji = isRomaji) }
     }
 
+    fun updateRomajiMapId(romajiMapId: Long?) {
+        _uiState.update { it.copy(romajiMapId = romajiMapId) }
+    }
+
     fun updateIsDirectMode(isDirectMode: Boolean) {
         _uiState.update { it.copy(isDirectMode = isDirectMode) }
     }
@@ -1707,6 +1750,12 @@ class KeyboardEditorViewModel @Inject constructor(
 
     suspend fun getLayoutsForExport(): List<FullKeyboardLayout> {
         return repository.getAllFullLayoutsForExport()
+    }
+
+    suspend fun getRomajiMapsForExport(): Map<Long, RomajiMapEntity> {
+        val repo = romajiMapRepository ?: return emptyMap()
+        repo.createDefaultMapIfNotExist()
+        return repo.getAllMapsOneShot().associateBy { it.id }
     }
 
     /**

@@ -10,9 +10,9 @@ class PackedStandaloneUnigramDictionaryTest {
 
     @Test fun standaloneMatchesOnlyWholeInputLiteralReadingNodes() {
         val dictionary = PackedSystemNgramDictionary.readStandalone(bytes())
-        val words = listOf("しろ", "ごと", "したい", "はいる", "みた", "なにか", "なら", "なのか")
-        assertEquals(words.size, dictionary.ruleCount)
-        for (word in words) {
+        val standaloneWords = listOf("しろ", "ごと", "したい", "はいる", "みた", "なにか", "なら", "なのか", "のみに")
+        assertEquals(standaloneWords.size, dictionary.ruleCount)
+        for (word in standaloneWords) {
             val node = node(word)
             assertTrue(dictionary.matchesStandaloneNode(node, word))
             assertFalse(dictionary.matchesSingleNode(node))

@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.kazumaproject.markdownhelperkeyboard.database.AppDatabase
+import com.kazumaproject.markdownhelperkeyboard.database.migrationsAfter52
+import com.kazumaproject.markdownhelperkeyboard.database.undoSchemaChangesAfter52
 import com.kazumaproject.custom_keyboard.data.KeyType
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.KeyDefinition
 import kotlinx.coroutines.runBlocking
@@ -33,14 +35,15 @@ class QwertyKeyMigrationTest {
                 db.execSQL("ALTER TABLE key_definitions ADD COLUMN hierarchicalFlickJson TEXT")
                 db.execSQL("ALTER TABLE key_definitions DROP COLUMN qwertyConfigJson")
                 db.execSQL("ALTER TABLE key_definitions DROP COLUMN longPressAction")
+                db.undoSchemaChangesAfter52()
                 db.execSQL("PRAGMA user_version = 49")
             } finally { initial.close() }
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
                 .addMigrations(AppDatabase.MIGRATION_49_50, AppDatabase.MIGRATION_50_51,
-                    AppDatabase.MIGRATION_51_52).allowMainThreadQueries().build()
+                    AppDatabase.MIGRATION_51_52, *migrationsAfter52).allowMainThreadQueries().build()
             try {
                 val db = migrated.openHelper.writableDatabase
-                assertEquals(52, db.version)
+                assertEquals(58, db.version)
                 db.query("SELECT name FROM keyboard_layouts WHERE layoutId = 1").use {
                     assertTrue(it.moveToFirst())
                     assertEquals("Original", it.getString(0))

@@ -9,10 +9,13 @@ import com.kazumaproject.core.domain.skin.KeyboardSkinId
 interface KeyboardSkin {
     val id: KeyboardSkinId
     val palette: SkinPalette
+    val hasActionKey: Boolean get() = false
+    val drawsKeyboardBackdrop: Boolean get() = false
     fun keyboardDrawable(resources: Resources, floating: Boolean = false): Drawable
     fun keyDrawable(resources: Resources, qwerty: Boolean = false,
                     role: SkinKeyRole = SkinKeyRole.CHARACTER): Drawable
-    fun popupDrawable(resources: Resources, direction: PopupDirection, selected: Boolean = false): Drawable
+    fun popupDrawable(resources: Resources, direction: PopupDirection, selected: Boolean = false): Drawable =
+        keyDrawable(resources)
     fun configurePopupText(view: android.widget.TextView, flick: Boolean) {}
     fun configurePreviewText(view: android.widget.TextView) {}
     fun keyPreview(resources: Resources, keyWidth: Int, keyHeight: Int, keyLeft: Int,
@@ -31,8 +34,8 @@ interface KeyboardSkin {
         get() = android.view.animation.LinearInterpolator()
     val longPressLabelRestoreInterpolator: android.animation.TimeInterpolator
         get() = longPressLabelInterpolator
-    fun showPopup(view: View)
-    fun clearPopup(view: View)
+    fun showPopup(view: View) = Unit
+    fun clearPopup(view: View) = Unit
 }
 
 /** Keeps a physical space/convert toggle visually consistent while its icon changes. */
@@ -60,9 +63,24 @@ data class SkinPalette(
     val specialText: Int = text,
     val spaceKey: Int = key,
     val spaceText: Int = text,
+    val actionKey: Int = specialKey,
+    val actionText: Int = specialText,
+    /** Opacity of the key surface only. Labels, candidates and popups remain opaque. */
+    val keyAlpha: Int = 255,
 )
 
-enum class SkinKeyRole { CHARACTER, MODIFIER, SPACE }
+/** Per-keyboard values shared with drawable callbacks before the press is dispatched. */
+interface SkinKeyFeedback {
+    val inside: Boolean
+    val strength: Int
+}
+
+enum class SkinKeyRole { CHARACTER, MODIFIER, SPACE, ACTION }
+
+/** Standard flick keys paint their own labels and do not always set View.isPressed. */
+interface SkinFlickFeedback {
+    fun setFlickDirection(direction: PopupDirection?)
+}
 
 enum class PopupDirection { CENTER, LEFT, TOP, RIGHT, BOTTOM, PREVIEW }
 
@@ -73,7 +91,25 @@ object KeyboardSkinRegistry {
         CupertinoSkin(KeyboardSkinId.CUPERTINO_DARK),
         CupertinoClassicSkin(),
         FeverSkin(),
+        NatureSkin(KeyboardSkinId.SUMIRE_BLOOM),
+        NatureSkin(KeyboardSkinId.FIREFLY_NIGHT),
+        NatureSkin(KeyboardSkinId.RAMUNE_GUMMY),
+        NatureSkin(KeyboardSkinId.INDIGO_INK),
+        NatureSkin(KeyboardSkinId.NIGHT_SAKURA),
+        NatureSkin(KeyboardSkinId.JADE_INK),
+        GestureSkin(KeyboardSkinId.ISSEN),
+        GestureSkin(KeyboardSkinId.HIKIAME),
     ).associateBy { it.id }
 
-    @JvmStatic fun find(id: KeyboardSkinId): KeyboardSkin? = skins[id]
+    @Volatile private var customSkin = NatureSkin(KeyboardSkinId.INK_CUSTOM, InkPalette.fromPreset())
+
+    fun setCustomInk(palette: InkPalette) {
+        if (customSkin.customInk != palette) customSkin = NatureSkin(KeyboardSkinId.INK_CUSTOM, palette)
+    }
+
+    /** An unsaved preview must not recolor the running IME. */
+    fun previewInk(palette: InkPalette): KeyboardSkin = NatureSkin(KeyboardSkinId.INK_CUSTOM, palette)
+
+    @JvmStatic fun find(id: KeyboardSkinId): KeyboardSkin? =
+        if (id == KeyboardSkinId.INK_CUSTOM) customSkin else skins[id]
 }

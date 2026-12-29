@@ -6,8 +6,10 @@ import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -20,10 +22,13 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.AsyncDifferConfig
 import androidx.recyclerview.widget.AsyncListDiffer
 import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListUpdateCallback
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.textview.MaterialTextView
+import com.kazumaproject.core.domain.extensions.dpToPx
 import com.kazumaproject.core.domain.extensions.isDarkThemeOn
 import com.kazumaproject.core.domain.extensions.setDrawableSolidColor
 import com.kazumaproject.core.domain.state.TenKeyQWERTYMode
@@ -143,6 +148,57 @@ internal data class CandidateYomiPresentation(
  * The list deliberately uses View rather than InlineContentView so this adapter can still be
  * loaded on Android versions earlier than API 30.
  */
+internal data class CenteredClipboardPreviewLayout(
+    val itemWidthPx: Int,
+    val centerAgainstLeadingWidthPx: Int,
+)
+
+internal fun resolveCenteredClipboardPreviewLayout(
+    stripContentWidthPx: Int,
+    leadingWidthPx: Int,
+    minContentWidthPx: Int,
+): CenteredClipboardPreviewLayout {
+    if (stripContentWidthPx <= 0) {
+        return CenteredClipboardPreviewLayout(
+            itemWidthPx = ViewGroup.LayoutParams.MATCH_PARENT,
+            centerAgainstLeadingWidthPx = 0,
+        )
+    }
+    if (leadingWidthPx <= 0) {
+        return CenteredClipboardPreviewLayout(
+            itemWidthPx = stripContentWidthPx,
+            centerAgainstLeadingWidthPx = 0,
+        )
+    }
+    val remainingWidthPx = (stripContentWidthPx - leadingWidthPx).coerceAtLeast(0)
+    if (remainingWidthPx < minContentWidthPx) {
+        return CenteredClipboardPreviewLayout(
+            itemWidthPx = ViewGroup.LayoutParams.WRAP_CONTENT,
+            centerAgainstLeadingWidthPx = 0,
+        )
+    }
+    return CenteredClipboardPreviewLayout(
+        itemWidthPx = remainingWidthPx,
+        centerAgainstLeadingWidthPx = leadingWidthPx,
+    )
+}
+
+internal fun resolveCenteredClipboardPreviewChildLeft(
+    contentLeft: Int,
+    contentWidth: Int,
+    leadingWidthPx: Int,
+    childWidth: Int,
+    isRtl: Boolean,
+): Int {
+    val maxOffset = (contentWidth - childWidth).coerceAtLeast(0)
+    val desiredOffset = if (isRtl) {
+        (contentWidth + leadingWidthPx - childWidth) / 2
+    } else {
+        (contentWidth - leadingWidthPx - childWidth) / 2
+    }
+    return contentLeft + desiredOffset.coerceIn(0, maxOffset)
+}
+
 internal data class InlineSuggestionStripState(
     val views: List<View> = emptyList(),
     val showInlineSuggestions: Boolean = false,
@@ -215,6 +271,9 @@ class SuggestionAdapter internal constructor(
     companion object {
         private const val FLOATING_VIEW_TYPE_OFFSET = 10000
         private const val DEFAULT_CANDIDATE_DIVIDER_VERTICAL_MARGIN_DP = 18
+        private const val SHORTCUT_ENTRY_WIDTH_DP = 56
+        private const val INLINE_SUGGESTION_TOGGLE_WIDTH_DP = 48
+        private const val MIN_CENTERED_CLIPBOARD_PREVIEW_WIDTH_DP = 120
         const val VIEW_TYPE_EMPTY = 0
         const val VIEW_TYPE_SUGGESTION = 1
         const val VIEW_TYPE_CUSTOM_LAYOUT_PICKER = 2
@@ -226,6 +285,7 @@ class SuggestionAdapter internal constructor(
         const val VIEW_TYPE_ZERO_QUERY_CANDIDATE = 8
         const val VIEW_TYPE_INLINE_TOGGLE = 9
         const val VIEW_TYPE_INLINE_SUGGESTION = 10
+        const val VIEW_TYPE_ZERO_QUERY_TOGGLE = 11
 
         private val diffThreadIndex = AtomicInteger(0)
         private val diffExecutor: Executor = Executors.newFixedThreadPool(2) { runnable ->
@@ -246,9 +306,12 @@ class SuggestionAdapter internal constructor(
         InlineSuggestionItem,
         ZeroQueryCloseItem,
         ZeroQueryCandidateItem,
+        ZeroQueryToggleItem,
+        ZeroQueryNormalCandidateItem,
         QuickActionsItem,
         ClipboardPreviewItem,
         ShortcutEntryItem,
+        ShortcutMenuItem,
         ShortcutItem,
         CustomLayoutItem
     }
@@ -257,6 +320,8 @@ class SuggestionAdapter internal constructor(
         QuickActions,
         ShortcutItems,
         ShortcutEntry,
+        ExpandedShortcutEntry,
+        ClipboardPreview,
         InlineSuggestionToggle,
     }
 
@@ -269,7 +334,8 @@ class SuggestionAdapter internal constructor(
 
     internal data class StartAnchorSignature(
         val role: StartAnchorRole,
-        val quickActions: QuickActionsVisibilitySignature? = null
+        val quickActions: QuickActionsVisibilitySignature? = null,
+        val trailingRole: StartAnchorRole? = null,
     )
 
     private sealed class SuggestionDisplayItem {
@@ -299,6 +365,15 @@ class SuggestionAdapter internal constructor(
             val candidateIndex: Int,
         ) : SuggestionDisplayItem()
 
+        data class ZeroQueryToggleItem(
+            val zeroQueryVisible: Boolean,
+        ) : SuggestionDisplayItem()
+
+        data class ZeroQueryNormalCandidateItem(
+            val candidate: Candidate,
+            val candidateIndex: Int,
+        ) : SuggestionDisplayItem()
+
         data class QuickActionsItem(
             val state: QuickActionsState,
         ) : SuggestionDisplayItem()
@@ -308,6 +383,8 @@ class SuggestionAdapter internal constructor(
         ) : SuggestionDisplayItem()
 
         object ShortcutEntryItem : SuggestionDisplayItem()
+
+        object ShortcutMenuItem : SuggestionDisplayItem()
 
         data class ShortcutItem(
             val shortcutType: ShortcutType,
@@ -334,7 +411,7 @@ class SuggestionAdapter internal constructor(
                     incognitoIconDrawable != null
     }
 
-    private data class ClipboardPreviewState(
+    internal data class ClipboardPreviewState(
         val pasteEnabled: Boolean,
         val clipboardDescriptionShown: Boolean,
         val clipboardText: String,
@@ -342,6 +419,7 @@ class SuggestionAdapter internal constructor(
         val centerInStrip: Boolean,
         val offsetForLeadingShortcutEntry: Boolean,
         val addInlineStartMargin: Boolean,
+        val leadingOccupiedWidthDp: Int = 0,
     ) {
         val hasClipboardPreview: Boolean
             get() = pasteEnabled && (clipboardBitmap != null || clipboardText.isNotBlank())
@@ -355,6 +433,7 @@ class SuggestionAdapter internal constructor(
     private var onCustomLayoutItemClickListener: ((Int) -> Unit)? = null
     private var onShortcutItemClickListener: ((ShortcutType) -> Unit)? = null
     private var onShortcutEntryClickListener: ((View) -> Unit)? = null
+    private var onShortcutMenuClickListener: ((View) -> Unit)? = null
     private var onInlineSuggestionToggleClickListener: (() -> Unit)? = null
     private var onZeroQueryCandidateClickListener: ((Candidate) -> Unit)? = null
     private var onZeroQueryCloseClickListener: (() -> Unit)? = null
@@ -382,6 +461,51 @@ class SuggestionAdapter internal constructor(
 
     private var inlineSuggestionStripState = InlineSuggestionStripState()
     private val attachedRecyclerViews = IdentityHashMap<RecyclerView, InlineSuggestionItemDecoration>()
+    private val stripTouchGuards = IdentityHashMap<RecyclerView, StripTouchGuard>()
+    private var stripTransition = 0L
+
+    // A tap must finish on the same surface where it began, even for candidates → toolbar → candidates.
+    private inner class StripTouchGuard : RecyclerView.SimpleOnItemTouchListener() {
+        private var touchStart = 0L
+        private var touchedView: View? = null
+
+        fun pressedCandidateChanged(strip: RecyclerView, items: List<SuggestionDisplayItem>): Boolean {
+            val view = touchedView?.takeIf { it.parent === strip } ?: return false
+            val holder = strip.getChildViewHolder(view) as? SuggestionViewHolder ?: return false
+            val pressed = holder.boundCandidate ?: return false
+            val next = items.getOrNull(holder.bindingAdapterPosition)
+            return (next as? SuggestionDisplayItem.CandidateItem)?.candidate != pressed
+        }
+
+        fun cancelPress() {
+            if (highlightedPosition == RecyclerView.NO_POSITION) touchedView?.isPressed = false
+            touchedView = null
+        }
+
+        override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchStart = stripTransition
+                    val child = rv.findChildViewUnder(e.x, e.y)
+                    touchedView = child
+                    // Space can flush a frame before the holder displays its new candidate.
+                    // Do not let a down on the old text start a gesture on the new item.
+                    if (child != null && rv.hasPendingAdapterUpdates()) {
+                        val holder = rv.getChildViewHolder(child) as? SuggestionViewHolder
+                        if (holder?.boundCandidate != null) {
+                            val item = displayItems.getOrNull(holder.bindingAdapterPosition)
+                            if ((item as? SuggestionDisplayItem.CandidateItem)?.candidate != holder.boundCandidate) {
+                                return true
+                            }
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchedView = null
+            }
+            return touchStart != stripTransition
+        }
+    }
+
     private val inlineScrollListeners = IdentityHashMap<RecyclerView, RecyclerView.OnScrollListener>()
     private val recyclerViewLayoutListeners =
         IdentityHashMap<RecyclerView, View.OnLayoutChangeListener>()
@@ -513,13 +637,25 @@ class SuggestionAdapter internal constructor(
         onItemHelperIconLongClickListener = { a -> source.onItemHelperIconLongClickListener?.invoke(a) }
         onShortcutItemClickListener = { a -> source.onShortcutItemClickListener?.invoke(a) }
         onShortcutEntryClickListener = { a -> source.onShortcutEntryClickListener?.invoke(a) }
+        onShortcutMenuClickListener = if (source.onShortcutMenuClickListener != null) {
+            { view -> source.onShortcutMenuClickListener?.invoke(view) }
+        } else null
         onZeroQueryCandidateClickListener = { a -> source.onZeroQueryCandidateClickListener?.invoke(a) }
         onZeroQueryCloseClickListener = { source.onZeroQueryCloseClickListener?.invoke() }
         onShowSoftKeyboardClick = { source.onShowSoftKeyboardClick?.invoke() }
+        mirrorSplitRowFrom(source)
+        updateHighlightPosition(source.highlightedPosition)
+    }
+
+    internal fun mirrorSplitRowFrom(source: SuggestionAdapter) {
         val content = if (source.currentContent is CandidateStripContent.CustomLayoutPicker)
             CandidateStripContent.Empty else source.currentContent
-        submitContent(content, InlineSuggestionStripState())
-        updateHighlightPosition(source.highlightedPosition)
+        submitContent(
+            content,
+            InlineSuggestionStripState(),
+            keepRowWhileTyping = source.showingRetainedCandidates && !source.retainedForPendingZeroQuery,
+            retainRowForPendingZeroQuery = source.retainedForPendingZeroQuery,
+        )
     }
 
     fun setOnItemClickListener(onItemClick: (Candidate, Int) -> Unit) {
@@ -550,6 +686,12 @@ class SuggestionAdapter internal constructor(
         this.onShortcutEntryClickListener = listener
     }
 
+    fun setOnShortcutMenuClickListener(listener: (View) -> Unit) {
+        val insert = onShortcutMenuClickListener == null
+        onShortcutMenuClickListener = listener
+        if (insert) rebuildDisplayItems()
+    }
+
     fun setOnInlineSuggestionToggleClickListener(listener: () -> Unit) {
         this.onInlineSuggestionToggleClickListener = listener
     }
@@ -567,8 +709,10 @@ class SuggestionAdapter internal constructor(
     }
 
     fun release() {
+        cancelStripFrame()
         attachedRecyclerViews.keys.toList().forEach { recyclerView ->
             CandidateReadingViewport.release(recyclerView)
+            stripTouchGuards.remove(recyclerView)?.let(recyclerView::removeOnItemTouchListener)
             detachInlineSuggestionViews(recyclerView)
             attachedRecyclerViews.remove(recyclerView)?.let(recyclerView::removeItemDecoration)
             inlineScrollListeners.remove(recyclerView)?.let(recyclerView::removeOnScrollListener)
@@ -595,6 +739,21 @@ class SuggestionAdapter internal constructor(
         inlineViewLayoutListeners.clear()
         inlineSuggestionStripState = InlineSuggestionStripState()
         released = true
+        syncDisplayItems = syncDisplayItems?.map { item ->
+            when (item) {
+                is SuggestionDisplayItem.ClipboardPreviewItem ->
+                    item.copy(state = item.state.copy(clipboardBitmap = null))
+
+                is SuggestionDisplayItem.QuickActionsItem ->
+                    item.copy(state = item.state.copy(incognitoIconDrawable = null))
+
+                else -> item
+            }
+        }
+        lastSubmittedDisplayItems = emptyList()
+        currentContent = CandidateStripContent.Empty
+        retainedForPendingZeroQuery = false
+        clipboardBitmap = null
         onItemClickListener = null
         onItemLongClickListener = null
         onItemHelperIconClickListener = null
@@ -602,6 +761,7 @@ class SuggestionAdapter internal constructor(
         onCustomLayoutItemClickListener = null
         onShortcutItemClickListener = null
         onShortcutEntryClickListener = null
+        onShortcutMenuClickListener = null
         onInlineSuggestionToggleClickListener = null
         onZeroQueryCandidateClickListener = null
         onZeroQueryCloseClickListener = null
@@ -612,44 +772,55 @@ class SuggestionAdapter internal constructor(
         adapterScope.cancel()
     }
 
+    private fun rebuildDisplayItemsIfNotRetained() {
+        if (!showingRetainedCandidates) {
+            rebuildDisplayItems()
+        }
+    }
+
     /**
      * ★新しい関数: シークレットモードのアイコンを設定します。
      * Drawableがnullでなければアイコンを表示し、nullなら非表示にします。
      */
-    fun setIncognitoIcon(drawable: android.graphics.drawable.Drawable?) {
+    fun setIncognitoIcon(
+        drawable: android.graphics.drawable.Drawable?,
+        rebuild: Boolean = true,
+    ) {
         if (incognitoIconDrawable === drawable) return
         this.incognitoIconDrawable = drawable
-        rebuildDisplayItems()
+        if (rebuild) {
+            rebuildDisplayItemsIfNotRetained()
+        }
     }
 
     fun setUndoEnabled(enabled: Boolean) {
         if (isUndoEnabled == enabled) return
         isUndoEnabled = enabled
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun setPasteEnabled(enabled: Boolean) {
         if (isPasteEnabled == enabled) return
         isPasteEnabled = enabled
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun setRedoEnabled(enabled: Boolean) {
         if (isRedoEnabled == enabled) return
         isRedoEnabled = enabled
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun setReconvertEnabled(enabled: Boolean) {
         if (isReconvertEnabled == enabled) return
         isReconvertEnabled = enabled
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun setClipboardDescriptionTextVisibility(visibility: Boolean) {
         if (isClipboardDescriptionShow == visibility) return
         isClipboardDescriptionShow = visibility
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     /**
@@ -660,7 +831,7 @@ class SuggestionAdapter internal constructor(
         if (clipboardText == text && clipboardBitmap == null) return
         clipboardText = text
         clipboardBitmap = null // ★追加: テキスト設定時に画像はクリア
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     /**
@@ -671,7 +842,7 @@ class SuggestionAdapter internal constructor(
         if (clipboardBitmap == bitmap && clipboardText.isEmpty()) return
         clipboardBitmap = bitmap
         clipboardText = "" // 画像設定時にテキストはクリア
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun isShowingClipboardPreviewForEmptyState(): Boolean {
@@ -689,7 +860,7 @@ class SuggestionAdapter internal constructor(
         if (items.isEmpty()) {
             integratedShortcutEntryExpanded = false
         }
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun setIntegratedShortcutItemsVisibility(visible: Boolean) {
@@ -699,7 +870,7 @@ class SuggestionAdapter internal constructor(
         if (visible) {
             integratedShortcutEntryExpanded = false
         }
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun setIntegratedShortcutEntryVisibility(visible: Boolean) {
@@ -709,7 +880,7 @@ class SuggestionAdapter internal constructor(
         if (!visible) {
             integratedShortcutEntryExpanded = false
         }
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun setIntegratedShortcutEntryExpanded(expanded: Boolean) {
@@ -729,7 +900,9 @@ class SuggestionAdapter internal constructor(
     fun setShortcutIconColor(color: Int?) {
         if (shortcutIconColor == color) return
         shortcutIconColor = color
-        if (showIntegratedShortcutItems || showIntegratedShortcutEntry) {
+        if (showIntegratedShortcutItems || showIntegratedShortcutEntry ||
+            SuggestionDisplayItem.ShortcutMenuItem in displayItems
+        ) {
             notifyItemRangeChanged(0, itemCount)
         }
     }
@@ -757,13 +930,13 @@ class SuggestionAdapter internal constructor(
     fun setUndoPreviewText(text: String) {
         if (undoText == text) return
         undoText = text
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun setRedoPreviewText(text: String) {
         if (redoText == text) return
         redoText = text
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     fun updateState(mode: TenKeyQWERTYMode, layouts: List<CustomKeyboardLayout>) {
@@ -778,7 +951,7 @@ class SuggestionAdapter internal constructor(
     fun updateCustomTabVisibility(visibility: Boolean) {
         if (showCustomTab == visibility) return
         showCustomTab = visibility
-        rebuildDisplayItems()
+        rebuildDisplayItemsIfNotRetained()
     }
 
     private var candidateSuggestions: List<Candidate> = emptyList()
@@ -808,6 +981,13 @@ class SuggestionAdapter internal constructor(
                         newItem is SuggestionDisplayItem.ZeroQueryCandidateItem ->
                     oldItem.candidateIndex == newItem.candidateIndex
 
+                oldItem is SuggestionDisplayItem.ZeroQueryToggleItem &&
+                        newItem is SuggestionDisplayItem.ZeroQueryToggleItem -> true
+
+                oldItem is SuggestionDisplayItem.ZeroQueryNormalCandidateItem &&
+                        newItem is SuggestionDisplayItem.ZeroQueryNormalCandidateItem ->
+                    oldItem.candidateIndex == newItem.candidateIndex
+
                 oldItem is SuggestionDisplayItem.QuickActionsItem &&
                         newItem is SuggestionDisplayItem.QuickActionsItem -> true
 
@@ -816,6 +996,9 @@ class SuggestionAdapter internal constructor(
 
                 oldItem is SuggestionDisplayItem.ShortcutEntryItem &&
                         newItem is SuggestionDisplayItem.ShortcutEntryItem -> true
+
+                oldItem is SuggestionDisplayItem.ShortcutMenuItem &&
+                        newItem is SuggestionDisplayItem.ShortcutMenuItem -> true
 
                 oldItem is SuggestionDisplayItem.ShortcutItem &&
                         newItem is SuggestionDisplayItem.ShortcutItem ->
@@ -844,21 +1027,23 @@ class SuggestionAdapter internal constructor(
 
     private val displayListUpdateCallback = object : ListUpdateCallback {
         override fun onInserted(position: Int, count: Int) {
-            if (!released) notifyItemRangeInserted(position, count)
+            if (!released && syncDisplayItems == null) notifyItemRangeInserted(position, count)
         }
 
         override fun onRemoved(position: Int, count: Int) {
-            if (!released) notifyItemRangeRemoved(position, count)
+            if (!released && syncDisplayItems == null) notifyItemRangeRemoved(position, count)
         }
 
         override fun onMoved(fromPosition: Int, toPosition: Int) {
-            if (!released) notifyItemMoved(fromPosition, toPosition)
+            if (!released && syncDisplayItems == null) notifyItemMoved(fromPosition, toPosition)
         }
 
         override fun onChanged(position: Int, count: Int, payload: Any?) {
-            if (!released) notifyItemRangeChanged(position, count, payload)
+            if (!released && syncDisplayItems == null) notifyItemRangeChanged(position, count, payload)
         }
     }
+
+    private var syncDisplayItems: List<SuggestionDisplayItem>? = null
 
     private val differ = AsyncListDiffer(
         displayListUpdateCallback,
@@ -874,7 +1059,7 @@ class SuggestionAdapter internal constructor(
     )
 
     private val displayItems: List<SuggestionDisplayItem>
-        get() = differ.currentList
+        get() = syncDisplayItems ?: differ.currentList
 
     var suggestions: List<Candidate>
         get() = candidateSuggestions
@@ -903,11 +1088,13 @@ class SuggestionAdapter internal constructor(
         }
 
     private var highlightedPosition: Int = RecyclerView.NO_POSITION
+    internal var retainedForPendingZeroQuery: Boolean = false
+        private set
 
     init {
         val initialItems = buildDisplayItems()
         lastSubmittedDisplayItems = initialItems
-        differ.submitList(initialItems)
+        syncDisplayItems = initialItems
     }
 
     fun submitContent(content: CandidateStripContent) {
@@ -918,18 +1105,39 @@ class SuggestionAdapter internal constructor(
         content: CandidateStripContent,
         inlineSuggestionState: InlineSuggestionStripState,
         commitInitialCandidates: Boolean = false,
+        coalesceToolbarTransitions: Boolean = false,
+        liveComposingText: String? = null,
+        keepRowWhileTyping: Boolean = false,
+        retainRowForPendingZeroQuery: Boolean = false,
     ) {
         val layoutModeChanged =
             CandidateStripLayoutPolicy.shouldUseLinearHorizontalLayout(currentContent) !=
                     CandidateStripLayoutPolicy.shouldUseLinearHorizontalLayout(content) ||
                     inlineSuggestionStripState.showInlineSuggestions !=
                     inlineSuggestionState.showInlineSuggestions
+        val zeroQueryChanged =
+            (currentContent as? CandidateStripContent.ZeroQuerySuggestions)?.candidates !=
+                    (content as? CandidateStripContent.ZeroQuerySuggestions)?.candidates ||
+                    (currentContent is CandidateStripContent.ZeroQuerySuggestions) !=
+                    (content is CandidateStripContent.ZeroQuerySuggestions)
+        val customLayoutPickerChanged =
+            (currentContent is CandidateStripContent.CustomLayoutPicker) !=
+                    (content is CandidateStripContent.CustomLayoutPicker)
         val nextCandidates = content.candidatesForClicks()
         submitContent(
             content = content,
             inlineSuggestionState = inlineSuggestionState,
             commitInitialCandidates = commitInitialCandidates,
-            onCommitted = if (layoutModeChanged || candidateSuggestions != nextCandidates) {
+            coalesceToolbarTransitions = coalesceToolbarTransitions,
+            liveComposingText = liveComposingText,
+            keepRowWhileTyping = keepRowWhileTyping,
+            retainRowForPendingZeroQuery = retainRowForPendingZeroQuery,
+            onCommitted = if (
+                layoutModeChanged ||
+                candidateSuggestions != nextCandidates ||
+                zeroQueryChanged ||
+                customLayoutPickerChanged
+            ) {
                 { onListUpdated?.invoke() }
             } else {
                 null
@@ -941,43 +1149,261 @@ class SuggestionAdapter internal constructor(
         content: CandidateStripContent,
         inlineSuggestionState: InlineSuggestionStripState = this.inlineSuggestionStripState,
         commitInitialCandidates: Boolean = false,
+        coalesceToolbarTransitions: Boolean = false,
+        liveComposingText: String? = null,
+        keepRowWhileTyping: Boolean = false,
+        retainRowForPendingZeroQuery: Boolean = false,
         onCommitted: (() -> Unit)?,
     ) {
         traceDebugSection("SuggestionAdapter.submitContent") {
             if (
                 currentContent == content &&
                 inlineSuggestionStripState == inlineSuggestionState
-            ) return
+            ) {
+                if (showingRetainedCandidates) {
+                    val keepExisting = !commitInitialCandidates &&
+                        !isInlineSuggestionStripShown() &&
+                        when {
+                            retainRowForPendingZeroQuery &&
+                                (content is CandidateStripContent.EmptyState || content is CandidateStripContent.Empty) ->
+                                canRetainCandidateStrip() && hasSubmittedRetainableRow()
+
+                            keepRowWhileTyping && content is CandidateStripContent.AwaitingCandidates ->
+                                canRetainCandidateStrip() && canKeepRow(liveComposingText, keepRowWhileTyping = true)
+
+                            !retainRowForPendingZeroQuery && content is CandidateStripContent.AwaitingCandidates ->
+                                coalesceToolbarTransitions && canBatchStripUpdates() &&
+                                    canKeepRow(liveComposingText, keepRowWhileTyping = false)
+
+                            else -> false
+                        }
+                    if (keepExisting) {
+                        retainedForPendingZeroQuery = retainRowForPendingZeroQuery &&
+                            content !is CandidateStripContent.AwaitingCandidates
+                        invalidateStripPresses()
+                    } else {
+                        onComposingTextWritten()
+                    }
+                }
+                if (!coalesceToolbarTransitions || commitInitialCandidates) flushStripFrame()
+                return
+            }
+            val previousInlineViews = inlineSuggestionStripState.views
+            val canBatch = coalesceToolbarTransitions && !commitInitialCandidates &&
+                previousInlineViews.isEmpty() && inlineSuggestionState.views.isEmpty() &&
+                canBatchStripUpdates()
+            val coalesce = canBatch && isPlainToolbarTransition(currentContent, content)
+            val retainingForZeroQuery = retainRowForPendingZeroQuery &&
+                (content is CandidateStripContent.EmptyState || content is CandidateStripContent.Empty)
+            // Autofill keeps its views while the user has switched back to normal candidates.
+            val canRetainRow = !commitInitialCandidates &&
+                !isInlineSuggestionStripShown() && !inlineSuggestionState.showInlineSuggestions &&
+                if (keepRowWhileTyping || retainingForZeroQuery) canRetainCandidateStrip() else canBatch
+            val previousToggle = when (val previous = currentContent) {
+                is CandidateStripContent.Candidates -> previous.inlineSuggestionToggle
+                is CandidateStripContent.ZeroQuerySuggestions -> previous.inlineSuggestionToggle
+                is CandidateStripContent.AwaitingCandidates ->
+                    if (showingRetainedCandidates) previous.inlineSuggestionToggle else null
+                is CandidateStripContent.EmptyState ->
+                    if (retainedForPendingZeroQuery) previous.inlineSuggestionToggle else null
+                else -> null
+            }
+            val hadCandidateRow = currentContent is CandidateStripContent.Candidates ||
+                showingRetainedCandidates ||
+                ((keepRowWhileTyping || retainingForZeroQuery) &&
+                    currentContent is CandidateStripContent.ZeroQuerySuggestions)
+            val contentToggle = when (content) {
+                is CandidateStripContent.AwaitingCandidates -> content.inlineSuggestionToggle
+                is CandidateStripContent.EmptyState -> content.inlineSuggestionToggle
+                else -> null
+            }
+            val inlineToggleCompatible = when {
+                retainingForZeroQuery -> hadCandidateRow && contentToggle == previousToggle
+                keepRowWhileTyping -> content is CandidateStripContent.AwaitingCandidates &&
+                    hadCandidateRow &&
+                    content.inlineSuggestionToggle == previousToggle
+                else -> content is CandidateStripContent.AwaitingCandidates &&
+                    content.inlineSuggestionToggle == null
+            }
+            // Only retain the rendered items. The list used for actions is cleared below.
+            val keepRow = canRetainRow && hadCandidateRow &&
+                inlineToggleCompatible &&
+                if (retainingForZeroQuery) {
+                    hasSubmittedRetainableRow()
+                } else {
+                    canKeepRow(liveComposingText, keepRowWhileTyping)
+                }
+            if (coalesce || keepRow || showingRetainedCandidates || pendingStripCommit != null) {
+                invalidateStripPresses()
+            } else if (currentContent is CandidateStripContent.AwaitingCandidates ||
+                content is CandidateStripContent.AwaitingCandidates
+            ) stripTransition++
+            // The next keystroke can arrive before the frame containing the last
+            // editor write. Let that frame draw its matching list, but immediately
+            // revoke every action on it, including Space and accessibility clicks.
             currentContent = content
             inlineSuggestionStripState = inlineSuggestionState
+            retainedForPendingZeroQuery = keepRow && retainingForZeroQuery
+            if (previousInlineViews.isNotEmpty()) {
+                val activeInlineViews = inlineSuggestionState.views
+                for (oldView in previousInlineViews) {
+                    if (activeInlineViews.none { it === oldView }) {
+                        inlineViewLayoutListeners.remove(oldView)?.let(oldView::removeOnLayoutChangeListener)
+                        oldView.clipBounds = null
+                    }
+                }
+            }
             candidateSuggestions = content.candidatesForClicks()
-            updateInlineSuggestionRecyclerViews()
-            rebuildDisplayItems(onCommitted, commitInitialCandidates)
+            if (keepRow) return
+            if (!coalesce) updateInlineSuggestionRecyclerViews()
+            rebuildDisplayItems(onCommitted, coalesce)
         }
+    }
+
+    private fun submittedFirstCandidate(): String? =
+        lastSubmittedDisplayItems.firstNotNullOfOrNull {
+            (it as? SuggestionDisplayItem.CandidateItem)?.candidate?.string
+        }
+
+    private fun hasSubmittedRetainableRow(): Boolean =
+        lastSubmittedDisplayItems.any {
+            it is SuggestionDisplayItem.CandidateItem ||
+                it is SuggestionDisplayItem.ZeroQueryNormalCandidateItem ||
+                it is SuggestionDisplayItem.ZeroQueryCandidateItem
+        }
+
+    private fun canRetainCandidateStrip(): Boolean =
+        syncDisplayItems != null &&
+            attachedRecyclerViews.keys.any { it.isAttachedToWindow && it.isShown }
+
+    private fun canKeepRow(liveText: String?, keepRowWhileTyping: Boolean): Boolean {
+        if (keepRowWhileTyping) {
+            return hasSubmittedRetainableRow() && canRetainCandidateStrip()
+        }
+        val first = submittedFirstCandidate() ?: return false
+        if (liveText.isNullOrEmpty() || liveText != first) return false
+        val strip = attachedRecyclerViews.keys.singleOrNull() ?: return false
+        return !strip.canScrollTowardStart()
+    }
+
+    internal val showingRetainedCandidates: Boolean
+        get() = (currentContent is CandidateStripContent.AwaitingCandidates ||
+            retainedForPendingZeroQuery) && hasSubmittedRetainableRow()
+
+    // A new editor write supersedes the visible row even if conversion has no
+    // result yet. A real list submitted in this frame replaces the toolbar as usual.
+    internal fun onComposingTextWritten() {
+        if (!showingRetainedCandidates) return
+        retainedForPendingZeroQuery = false
+        rebuildDisplayItems({ onListUpdated?.invoke() }, coalesce = canBatchStripUpdates())
+    }
+
+    internal fun invalidateStripPresses() {
+        stripTransition++
+        // Reused holders keep their View's long-press timer, even when no further
+        // MotionEvent reaches the strip before the timeout.
+        for ((strip, guard) in stripTouchGuards) {
+            strip.cancelPendingInputEvents()
+            guard.cancelPress()
+        }
+    }
+
+    private fun isPlainToolbarTransition(from: CandidateStripContent, to: CandidateStripContent): Boolean {
+        fun CandidateStripContent.isToolbar() = this is CandidateStripContent.AwaitingCandidates &&
+            shortcutItems.isNotEmpty() && inlineSuggestionToggle == null
+        fun CandidateStripContent.isCandidates() = this is CandidateStripContent.Candidates &&
+            candidates.isNotEmpty() && inlineSuggestionToggle == null
+        return (from.isToolbar() && to.isCandidates()) || (from.isCandidates() && to.isToolbar())
+    }
+
+    private fun RecyclerView.canScrollTowardStart(): Boolean {
+        if (layoutDirection != View.LAYOUT_DIRECTION_RTL) return canScrollHorizontally(-1)
+        // View.canScrollHorizontally(1) reports false one pixel short of the RTL start.
+        return canScrollHorizontally(1) ||
+            (layoutManager?.findViewByPosition(0)?.right ?: 0) > width - paddingRight
+    }
+
+    private fun canBatchStripUpdates(): Boolean {
+        val strip = attachedRecyclerViews.keys.singleOrNull() ?: return false
+        val manager = strip.layoutManager
+        return syncDisplayItems != null && strip.isAttachedToWindow && strip.isShown &&
+            manager is LinearLayoutManager && manager !is GridLayoutManager &&
+            manager.orientation == RecyclerView.HORIZONTAL && strip.scrollState == RecyclerView.SCROLL_STATE_IDLE
+    }
+
+    // Only the RecyclerView diff waits for the animation phase. Space and click guards
+    // already use the latest suggestions, submitted items and touch generation.
+    private var pendingStripCommit: (() -> Unit)? = null
+    private val stripFrame = Choreographer.FrameCallback {
+        val commit = pendingStripCommit
+        pendingStripCommit = null
+        commit?.invoke()
+    }
+
+    private fun cancelStripFrame() {
+        if (pendingStripCommit == null) return
+        Choreographer.getInstance().removeFrameCallback(stripFrame)
+        pendingStripCommit = null
+    }
+
+    private fun flushStripFrame() {
+        val commit = pendingStripCommit ?: return
+        cancelStripFrame()
+        commit()
     }
 
     private fun rebuildDisplayItems(
         onCommitted: (() -> Unit)? = null,
-        commitInitialCandidates: Boolean = false,
+        coalesce: Boolean = false,
     ) {
         if (released) return
+        retainedForPendingZeroQuery = false
 
         measureDebugSection("SuggestionAdapter.rebuildDisplayItems") {
             val newItems = buildDisplayItems()
             // differ.currentList is the last committed list, not necessarily the latest submitted
             // list. Comparing against it can drop A in a rapid A -> B -> A transition while the
             // diff for B is still pending, allowing the stale B result to become visible.
-            if (lastSubmittedDisplayItems == newItems) return@measureDebugSection
+            if (lastSubmittedDisplayItems == newItems) {
+                // A retained row can be scrolled while waiting for the same results to return.
+                if (currentContent is CandidateStripContent.Candidates && syncDisplayItems == lastSubmittedDisplayItems) {
+                    notifyIfScrolled(onCommitted)
+                }
+                // Ending composition can replace waiting with an identical idle shortcut row.
+                if (!coalesce) flushStripFrame()
+                return@measureDebugSection
+            }
+            // Ranking can replace a candidate under a finger without passing through
+            // AwaitingCandidates. Cancel that gesture before its holder is rebound.
+            if (stripTouchGuards.any { (strip, guard) -> guard.pressedCandidateChanged(strip, newItems) }) {
+                invalidateStripPresses()
+            }
             lastSubmittedDisplayItems = newItems
 
             val newStartAnchorSignature = startAnchorSignatureFor(newItems)
             val generation = ++displayGeneration
-            if (commitInitialCandidates && displayItems.isEmpty() &&
-                newItems.isNotEmpty() && newItems.all { it is SuggestionDisplayItem.CandidateItem }
-            ) {
-                // AsyncListDiffer can insert directly from null. Clearing the committed empty
-                // list also invalidates any previous update still waiting on the diff executor.
-                differ.submitList(null)
+            if (coalesce && syncDisplayItems != newItems) {
+                if (pendingStripCommit == null) Choreographer.getInstance().postFrameCallback(stripFrame)
+                pendingStripCommit = {
+                    if (!released && generation == displayGeneration) {
+                        // Reject a gesture begun on the previous surface during this frame.
+                        invalidateStripPresses()
+                        commitSyncItems(newItems, newStartAnchorSignature, generation, onCommitted)
+                    }
+                }
+                return@measureDebugSection
+            }
+            cancelStripFrame()
+            if (shouldCommitSynchronously(currentContent, newItems)) {
+                commitSyncItems(newItems, newStartAnchorSignature, generation, onCommitted)
+                return@measureDebugSection
+            }
+            val previousSync = syncDisplayItems
+            if (previousSync != null) {
+                syncDisplayItems = null
+                if (previousSync.isNotEmpty()) {
+                    notifyItemRangeRemoved(0, previousSync.size)
+                }
             }
             differ.submitList(newItems) {
                 if (released || generation != displayGeneration) return@submitList
@@ -995,6 +1421,92 @@ class SuggestionAdapter internal constructor(
         }
     }
 
+    private fun notifyIfScrolled(onCommitted: (() -> Unit)?) {
+        if (onCommitted == null) return
+        if (attachedRecyclerViews.keys.any { it.canScrollTowardStart() }) onCommitted()
+    }
+
+    private fun commitSyncItems(
+        newItems: List<SuggestionDisplayItem>,
+        signature: StartAnchorSignature?,
+        generation: Int,
+        onCommitted: (() -> Unit)?,
+    ) {
+        val previous = syncDisplayItems
+        if (previous == newItems) {
+            // Keep a scrolled strip's return-to-start behavior without relaying out an unchanged row.
+            notifyIfScrolled(onCommitted)
+            return
+        }
+        if (previous != null) {
+            syncDisplayItems = newItems
+            dispatchSyncDisplayItemUpdates(previous, newItems)
+        } else {
+            // Cancel any pending background diff before installing the synchronous items.
+            differ.submitList(null)
+            syncDisplayItems = newItems
+            if (newItems.isNotEmpty()) notifyItemRangeInserted(0, newItems.size)
+        }
+        if (released || generation != displayGeneration) return
+        val previousSignature = committedStartAnchorSignature
+        committedStartAnchorSignature = signature
+        onCommitted?.invoke()
+        if (released || generation != displayGeneration) return
+        if (signature != null && previousSignature != signature) onStartAnchoredContentCommitted?.invoke()
+    }
+
+    private fun shouldCommitSynchronously(
+        content: CandidateStripContent,
+        items: List<SuggestionDisplayItem>,
+    ): Boolean = !(
+        inlineSuggestionStripState.showInlineSuggestions &&
+            inlineSuggestionStripState.views.isNotEmpty()
+    )
+
+    private fun dispatchSyncDisplayItemUpdates(
+        oldItems: List<SuggestionDisplayItem>,
+        newItems: List<SuggestionDisplayItem>,
+    ) {
+        // Keep synchronous strips in the current frame. Rebind changed runs while item
+        // identities line up, including candidate slots following an inline toggle.
+        val commonSize = minOf(oldItems.size, newItems.size)
+        var prefix = 0
+        var runStart = -1
+        while (prefix < commonSize) {
+            val oldItem = oldItems[prefix]
+            val newItem = newItems[prefix]
+            if (!displayItemCallback.areItemsTheSame(oldItem, newItem)) break
+            if (!displayItemCallback.areContentsTheSame(oldItem, newItem)) {
+                if (runStart < 0) runStart = prefix
+            } else if (runStart >= 0) {
+                notifyItemRangeChanged(runStart, prefix - runStart)
+                runStart = -1
+            }
+            prefix++
+        }
+        if (runStart >= 0) {
+            notifyItemRangeChanged(runStart, prefix - runStart)
+        }
+
+        // Keep unchanged trailing shortcuts when leading actions appear or disappear.
+        // Shifted positional candidates/actions need a fresh bind because their styling depends on position.
+        var oldEnd = oldItems.size
+        var newEnd = newItems.size
+        while (oldEnd > prefix && newEnd > prefix) {
+            val oldItem = oldItems[oldEnd - 1]
+            if (oldItem is SuggestionDisplayItem.CandidateItem ||
+                oldItem is SuggestionDisplayItem.ZeroQueryCandidateItem ||
+                oldItem is SuggestionDisplayItem.ZeroQueryNormalCandidateItem ||
+                oldItem is SuggestionDisplayItem.SelectionActionItem ||
+                oldItem != newItems[newEnd - 1]
+            ) break
+            oldEnd--
+            newEnd--
+        }
+        if (oldEnd > prefix) notifyItemRangeRemoved(prefix, oldEnd - prefix)
+        if (newEnd > prefix) notifyItemRangeInserted(prefix, newEnd - prefix)
+    }
+
     private fun buildDisplayItems(): List<SuggestionDisplayItem> {
         if (
             inlineSuggestionStripState.showInlineSuggestions &&
@@ -1004,6 +1516,10 @@ class SuggestionAdapter internal constructor(
         }
         return when (val content = currentContent) {
             is CandidateStripContent.Candidates -> buildCandidateItems(content)
+            is CandidateStripContent.AwaitingCandidates -> buildList {
+                content.inlineSuggestionToggle?.let { add(SuggestionDisplayItem.InlineSuggestionToggleItem(it)) }
+                content.shortcutItems.forEach { add(SuggestionDisplayItem.ShortcutItem(it)) }
+            }
             is CandidateStripContent.SelectionActions -> buildSelectionActionItems(content)
             is CandidateStripContent.ZeroQuerySuggestions -> buildZeroQueryItems(content)
             is CandidateStripContent.CustomLayoutPicker -> buildCustomLayoutItems(content)
@@ -1044,9 +1560,20 @@ class SuggestionAdapter internal constructor(
             content.inlineSuggestionToggle?.let { toggle ->
                 add(SuggestionDisplayItem.InlineSuggestionToggleItem(toggle))
             }
-            add(SuggestionDisplayItem.ZeroQueryCloseItem)
-            content.candidates.forEachIndexed { index, candidate ->
-                add(SuggestionDisplayItem.ZeroQueryCandidateItem(candidate, index))
+            if (content.useNormalCandidateStyle) {
+                if (content.showToggle) {
+                    add(SuggestionDisplayItem.ZeroQueryToggleItem(zeroQueryVisible = true))
+                }
+                content.candidates.forEachIndexed { index, candidate ->
+                    add(SuggestionDisplayItem.ZeroQueryNormalCandidateItem(candidate, index))
+                }
+            } else {
+                if (content.showToggle) {
+                    add(SuggestionDisplayItem.ZeroQueryCloseItem)
+                }
+                content.candidates.forEachIndexed { index, candidate ->
+                    add(SuggestionDisplayItem.ZeroQueryCandidateItem(candidate, index))
+                }
             }
         }
 
@@ -1084,10 +1611,17 @@ class SuggestionAdapter internal constructor(
                 add(SuggestionDisplayItem.InlineSuggestionToggleItem(toggle))
             }
             if (content.showZeroQueryToggle) {
-                add(SuggestionDisplayItem.ZeroQueryCloseItem)
+                if (content.useNormalZeroQueryToggleIcon) {
+                    add(SuggestionDisplayItem.ZeroQueryToggleItem(zeroQueryVisible = false))
+                } else {
+                    add(SuggestionDisplayItem.ZeroQueryCloseItem)
+                }
             }
             if (content.showShortcutEntry) {
                 add(SuggestionDisplayItem.ShortcutEntryItem)
+            }
+            if (content.showIntegratedShortcuts && onShortcutMenuClickListener != null) {
+                add(SuggestionDisplayItem.ShortcutMenuItem)
             }
             val quickActionsState = QuickActionsState(
                 undoEnabled = content.quickActions.undoEnabled,
@@ -1103,6 +1637,9 @@ class SuggestionAdapter internal constructor(
                 add(SuggestionDisplayItem.QuickActionsItem(quickActionsState))
             }
             content.clipboardPreview?.let { preview ->
+                val leadingOccupiedWidthDp =
+                    (if (content.inlineSuggestionToggle != null) INLINE_SUGGESTION_TOGGLE_WIDTH_DP else 0) +
+                        (if (content.showShortcutEntry) SHORTCUT_ENTRY_WIDTH_DP else 0)
                 add(
                     SuggestionDisplayItem.ClipboardPreviewItem(
                         ClipboardPreviewState(
@@ -1113,7 +1650,8 @@ class SuggestionAdapter internal constructor(
                             centerInStrip = content.shouldCenterClipboardPreview(),
                             offsetForLeadingShortcutEntry =
                                 content.shouldOffsetCenteredClipboardPreview(),
-                            addInlineStartMargin = content.shouldAddClipboardPreviewStartMargin()
+                            addInlineStartMargin = content.shouldAddClipboardPreviewStartMargin(),
+                            leadingOccupiedWidthDp = leadingOccupiedWidthDp,
                         )
                     )
                 )
@@ -1133,6 +1671,7 @@ class SuggestionAdapter internal constructor(
                 add(SuggestionDisplayItem.InlineSuggestionToggleItem(toggle))
             }
             add(SuggestionDisplayItem.ShortcutEntryItem)
+            if (onShortcutMenuClickListener != null) add(SuggestionDisplayItem.ShortcutMenuItem)
             content.shortcutItems.forEach { shortcutType ->
                 add(SuggestionDisplayItem.ShortcutItem(shortcutType))
             }
@@ -1238,6 +1777,12 @@ class SuggestionAdapter internal constructor(
             is SuggestionDisplayItem.ZeroQueryCandidateItem ->
                 SuggestionDisplayItemKind.ZeroQueryCandidateItem
 
+            is SuggestionDisplayItem.ZeroQueryToggleItem ->
+                SuggestionDisplayItemKind.ZeroQueryToggleItem
+
+            is SuggestionDisplayItem.ZeroQueryNormalCandidateItem ->
+                SuggestionDisplayItemKind.ZeroQueryNormalCandidateItem
+
             is SuggestionDisplayItem.QuickActionsItem ->
                 SuggestionDisplayItemKind.QuickActionsItem
 
@@ -1247,6 +1792,9 @@ class SuggestionAdapter internal constructor(
             SuggestionDisplayItem.ShortcutEntryItem ->
                 SuggestionDisplayItemKind.ShortcutEntryItem
 
+            SuggestionDisplayItem.ShortcutMenuItem ->
+                SuggestionDisplayItemKind.ShortcutMenuItem
+
             is SuggestionDisplayItem.ShortcutItem ->
                 SuggestionDisplayItemKind.ShortcutItem
 
@@ -1255,11 +1803,12 @@ class SuggestionAdapter internal constructor(
         }
 
     private fun startAnchorSignatureFor(items: List<SuggestionDisplayItem>): StartAnchorSignature? {
-        return when (
-            val first = items.firstOrNull {
-                it !is SuggestionDisplayItem.ZeroQueryCloseItem
-            }
-        ) {
+        val visibleItems = items.filter {
+            it !is SuggestionDisplayItem.ZeroQueryCloseItem &&
+                it !is SuggestionDisplayItem.ZeroQueryToggleItem &&
+                it !is SuggestionDisplayItem.ShortcutMenuItem
+        }
+        return when (val first = visibleItems.firstOrNull()) {
             is SuggestionDisplayItem.QuickActionsItem ->
                 StartAnchorSignature(
                     role = StartAnchorRole.QuickActions,
@@ -1272,13 +1821,62 @@ class SuggestionAdapter internal constructor(
                 )
 
             SuggestionDisplayItem.ShortcutEntryItem ->
-                StartAnchorSignature(role = StartAnchorRole.ShortcutEntry)
+                StartAnchorSignature(
+                    role = if (currentContent is CandidateStripContent.ExpandedShortcutEntry) {
+                        StartAnchorRole.ExpandedShortcutEntry
+                    } else {
+                        StartAnchorRole.ShortcutEntry
+                    }
+                )
 
             is SuggestionDisplayItem.ShortcutItem ->
                 StartAnchorSignature(role = StartAnchorRole.ShortcutItems)
 
-            is SuggestionDisplayItem.InlineSuggestionToggleItem ->
-                StartAnchorSignature(role = StartAnchorRole.InlineSuggestionToggle)
+            is SuggestionDisplayItem.ClipboardPreviewItem ->
+                StartAnchorSignature(role = StartAnchorRole.ClipboardPreview)
+
+            is SuggestionDisplayItem.InlineSuggestionToggleItem -> {
+                val trailing = visibleItems.getOrNull(1)
+                val trailingSignature = when (trailing) {
+                    is SuggestionDisplayItem.QuickActionsItem ->
+                        StartAnchorSignature(
+                            role = StartAnchorRole.InlineSuggestionToggle,
+                            quickActions = QuickActionsVisibilitySignature(
+                                incognitoVisible = trailing.state.incognitoIconDrawable != null,
+                                undoVisible = trailing.state.undoEnabled,
+                                redoVisible = trailing.state.redoEnabled,
+                                reconvertVisible = trailing.state.reconvertEnabled,
+                            ),
+                            trailingRole = StartAnchorRole.QuickActions,
+                        )
+
+                    SuggestionDisplayItem.ShortcutEntryItem ->
+                        StartAnchorSignature(
+                            role = StartAnchorRole.InlineSuggestionToggle,
+                            trailingRole = if (currentContent is CandidateStripContent.ExpandedShortcutEntry) {
+                                StartAnchorRole.ExpandedShortcutEntry
+                            } else {
+                                StartAnchorRole.ShortcutEntry
+                            },
+                        )
+
+                    is SuggestionDisplayItem.ShortcutItem ->
+                        StartAnchorSignature(
+                            role = StartAnchorRole.InlineSuggestionToggle,
+                            trailingRole = StartAnchorRole.ShortcutItems,
+                        )
+
+                    is SuggestionDisplayItem.ClipboardPreviewItem ->
+                        StartAnchorSignature(
+                            role = StartAnchorRole.InlineSuggestionToggle,
+                            trailingRole = StartAnchorRole.ClipboardPreview,
+                        )
+
+                    else ->
+                        StartAnchorSignature(role = StartAnchorRole.InlineSuggestionToggle)
+                }
+                trailingSignature
+            }
 
             else -> null
         }
@@ -1298,6 +1896,7 @@ class SuggestionAdapter internal constructor(
     )
 
     inner class SuggestionViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        internal var boundCandidate: Candidate? = null
         val formulaView: FormulaView = itemView.findViewById(R.id.suggestion_item_formula_view)
         val text: MaterialTextView = itemView.findViewById(R.id.suggestion_item_text_view)
         val yomiText: MaterialTextView = itemView.findViewById(R.id.suggestion_item_yomi_text_view)
@@ -1326,6 +1925,11 @@ class SuggestionAdapter internal constructor(
     inner class ZeroQueryViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         val text: MaterialTextView = itemView.findViewById(R.id.zero_query_item_text_view)
         internal var verticalState: VerticalCandidateState? = null
+    }
+
+    inner class ZeroQueryToggleViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        val icon: ImageView = itemView.findViewById(R.id.suggestion_zero_query_toggle_icon)
+        val divider: View = itemView.findViewById(R.id.suggestion_zero_query_toggle_divider)
     }
 
     inner class QuickActionsViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -1382,15 +1986,18 @@ class SuggestionAdapter internal constructor(
 
     private fun viewTypeFor(item: SuggestionDisplayItem): Int {
         return when (item) {
-            is SuggestionDisplayItem.CandidateItem -> VIEW_TYPE_SUGGESTION
+            is SuggestionDisplayItem.CandidateItem,
+            is SuggestionDisplayItem.ZeroQueryNormalCandidateItem -> VIEW_TYPE_SUGGESTION
             SuggestionDisplayItem.ZeroQueryCloseItem -> VIEW_TYPE_ZERO_QUERY_CLOSE
             is SuggestionDisplayItem.ZeroQueryCandidateItem -> VIEW_TYPE_ZERO_QUERY_CANDIDATE
+            is SuggestionDisplayItem.ZeroQueryToggleItem -> VIEW_TYPE_ZERO_QUERY_TOGGLE
             is SuggestionDisplayItem.SelectionActionItem -> VIEW_TYPE_SELECTION_ACTION
             is SuggestionDisplayItem.InlineSuggestionToggleItem -> VIEW_TYPE_INLINE_TOGGLE
             is SuggestionDisplayItem.InlineSuggestionItem -> VIEW_TYPE_INLINE_SUGGESTION
             is SuggestionDisplayItem.QuickActionsItem -> VIEW_TYPE_EMPTY
             is SuggestionDisplayItem.ClipboardPreviewItem -> VIEW_TYPE_CLIPBOARD_PREVIEW
-            SuggestionDisplayItem.ShortcutEntryItem -> VIEW_TYPE_SHORTCUT_ENTRY
+            SuggestionDisplayItem.ShortcutEntryItem,
+            SuggestionDisplayItem.ShortcutMenuItem -> VIEW_TYPE_SHORTCUT_ENTRY
             is SuggestionDisplayItem.ShortcutItem -> VIEW_TYPE_SHORTCUT
             is SuggestionDisplayItem.CustomLayoutItem -> VIEW_TYPE_CUSTOM_LAYOUT_PICKER
         }
@@ -1453,6 +2060,12 @@ class SuggestionAdapter internal constructor(
                 ZeroQueryViewHolder(itemView)
             }
 
+            VIEW_TYPE_ZERO_QUERY_TOGGLE -> {
+                val itemView = LayoutInflater.from(parent.context)
+                    .inflate(R.layout.suggestion_zero_query_toggle_item, parent, false)
+                ZeroQueryToggleViewHolder(itemView)
+            }
+
             VIEW_TYPE_SUGGESTION -> {
                 val itemView = LayoutInflater.from(parent.context)
                     .inflate(R.layout.suggestion_item, parent, false)
@@ -1494,7 +2107,15 @@ class SuggestionAdapter internal constructor(
             VIEW_TYPE_SHORTCUT -> {
                 val itemView = LayoutInflater.from(parent.context)
                     .inflate(R.layout.item_shortcut, parent, false)
-                ShortcutViewHolder(itemView)
+                ShortcutViewHolder(itemView).apply {
+                    if (onShortcutMenuClickListener != null) {
+                        val margin = itemView.context.dpToPx(2)
+                        (imageView.layoutParams as ViewGroup.MarginLayoutParams).apply {
+                            marginStart = margin
+                            marginEnd = margin
+                        }
+                    }
+                }
             }
 
             VIEW_TYPE_SHORTCUT_ENTRY -> {
@@ -1505,6 +2126,14 @@ class SuggestionAdapter internal constructor(
 
             else -> throw IllegalArgumentException("Unknown view type: $viewType")
     }.also {
+        if (onShortcutMenuClickListener != null && floatingPanelWidth == 0 &&
+            (it is ShortcutViewHolder || it is ShortcutEntryViewHolder)
+        ) {
+            // Keep the XML height on a normal strip, but fit the user-configured idle height.
+            it.itemView.minimumHeight = it.itemView.layoutParams.height
+            it.itemView.layoutParams.height = ViewGroup.LayoutParams.MATCH_PARENT
+            if (it is ShortcutViewHolder) it.imageView.layoutParams.height = ViewGroup.LayoutParams.MATCH_PARENT
+        }
         visitAppearanceViews(it.itemView, capture = true)
         applyKeyboardFont(it)
     }
@@ -1527,15 +2156,27 @@ class SuggestionAdapter internal constructor(
 
             VIEW_TYPE_SUGGESTION -> {
                 val suggestionHolder = holder as SuggestionViewHolder
+                val nextCandidate = (item as? SuggestionDisplayItem.CandidateItem)?.candidate
+                if (suggestionHolder.boundCandidate != null && suggestionHolder.boundCandidate != nextCandidate) {
+                    // ACTION_UP can post performClick for execution after this rebind.
+                    suggestionHolder.itemView.cancelPendingInputEvents()
+                }
+                suggestionHolder.boundCandidate = nextCandidate
                 when (item) {
                     is SuggestionDisplayItem.CandidateItem -> onBindSuggestionViewHolder(
                         suggestionHolder,
                         item,
                     )
 
-            else -> Unit
-        }
-    }
+                    is SuggestionDisplayItem.ZeroQueryNormalCandidateItem ->
+                        onBindZeroQueryNormalCandidateViewHolder(
+                            suggestionHolder,
+                            item,
+                        )
+
+                    else -> Unit
+                }
+            }
 
             VIEW_TYPE_ZERO_QUERY_CLOSE -> onBindZeroQueryCloseViewHolder(
                 holder as ZeroQueryViewHolder,
@@ -1544,6 +2185,11 @@ class SuggestionAdapter internal constructor(
             VIEW_TYPE_ZERO_QUERY_CANDIDATE -> onBindZeroQueryCandidateViewHolder(
                 holder as ZeroQueryViewHolder,
                 item as SuggestionDisplayItem.ZeroQueryCandidateItem,
+            )
+
+            VIEW_TYPE_ZERO_QUERY_TOGGLE -> onBindZeroQueryToggleViewHolder(
+                holder as ZeroQueryToggleViewHolder,
+                item as SuggestionDisplayItem.ZeroQueryToggleItem,
             )
 
             VIEW_TYPE_SELECTION_ACTION -> {
@@ -1570,6 +2216,7 @@ class SuggestionAdapter internal constructor(
 
             VIEW_TYPE_SHORTCUT_ENTRY -> onBindShortcutEntryViewHolder(
                 holder as ShortcutEntryViewHolder,
+                item == SuggestionDisplayItem.ShortcutMenuItem,
             )
 
             VIEW_TYPE_CUSTOM_LAYOUT_PICKER -> onBindCustomLayoutViewHolder(
@@ -1610,6 +2257,7 @@ class SuggestionAdapter internal constructor(
     private fun applyVerticalCandidate(holder: RecyclerView.ViewHolder, item: SuggestionDisplayItem) {
         val candidate = when (item) {
             is SuggestionDisplayItem.CandidateItem -> item.candidate
+            is SuggestionDisplayItem.ZeroQueryNormalCandidateItem -> item.candidate
             is SuggestionDisplayItem.ZeroQueryCandidateItem -> item.candidate
             else -> return
         }
@@ -1660,8 +2308,8 @@ class SuggestionAdapter internal constructor(
         text.gravity = Gravity.CENTER; text.textAlignment = View.TEXT_ALIGNMENT_CENTER
         var description = body
         if (text is CandidateCharacterTextView) {
-            val index = (item as SuggestionDisplayItem.CandidateItem).candidateIndex
-            text.setCharacterIndicators(formatted, showCharacterIndicators, selected = index == highlightedPosition, styles = characterStyles)
+            val selected = (item as? SuggestionDisplayItem.CandidateItem)?.candidateIndex == highlightedPosition
+            text.setCharacterIndicators(formatted, showCharacterIndicators, selected = selected, styles = characterStyles)
             description = text.contentDescription?.toString()?.replace(formatted, body) ?: body
         }
         text.contentDescription = description
@@ -1699,9 +2347,9 @@ class SuggestionAdapter internal constructor(
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }
                 if (continuation is CandidateCharacterTextView) {
-                    val candidateIndex = (item as SuggestionDisplayItem.CandidateItem).candidateIndex
+                    val selected = (item as? SuggestionDisplayItem.CandidateItem)?.candidateIndex == highlightedPosition
                     continuation.setCharacterIndicators(column, showCharacterIndicators,
-                        selected = candidateIndex == highlightedPosition, styles = characterStyles)
+                        selected = selected, styles = characterStyles)
                 }
                 wrapper.addView(continuation, LinearLayout.LayoutParams(textWidth, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
@@ -1746,7 +2394,11 @@ class SuggestionAdapter internal constructor(
         fun dp(value: Int) = (value * density).toInt()
         val colors = floatingPanelColors ?: com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CandidatePanelColors.resolve(root.context)
         val ink = colors.text
-        if (holder is ShortcutViewHolder || holder is ShortcutEntryViewHolder) {
+        if (holder is ShortcutViewHolder || holder is ShortcutEntryViewHolder || holder is ZeroQueryToggleViewHolder) {
+            if (holder is ZeroQueryToggleViewHolder) {
+                holder.divider.isVisible = false
+                holder.icon.imageTintList = android.content.res.ColorStateList.valueOf(colors.icon)
+            }
             if (colors.cupertinoClassic) {
                 root.background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(colors.pressed, 100)),
@@ -1828,8 +2480,16 @@ class SuggestionAdapter internal constructor(
         super.onViewRecycled(holder)
     }
 
+    override fun onFailedToRecycleView(holder: RecyclerView.ViewHolder): Boolean {
+        if (holder is InlineSuggestionViewHolder) {
+            detachInlineSuggestionView(holder)
+        }
+        return super.onFailedToRecycleView(holder)
+    }
+
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         super.onAttachedToRecyclerView(recyclerView)
+        stripTouchGuards[recyclerView] = StripTouchGuard().also(recyclerView::addOnItemTouchListener)
         attachedRecyclerViews[recyclerView] = InlineSuggestionItemDecoration(
             edgeSpacing = (4 * recyclerView.resources.displayMetrics.density).toInt(),
             itemSpacing = (4 * recyclerView.resources.displayMetrics.density).toInt(),
@@ -1846,7 +2506,20 @@ class SuggestionAdapter internal constructor(
             recyclerView.paddingRight,
             recyclerView.paddingBottom,
         )
-        val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        val layoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft) {
+                val first = recyclerView.getChildAt(0) as? CandidateReadingLayout
+                if (first?.fitFirstCandidate == true) first.requestLayout()
+            }
+            if (bottom - top != oldBottom - oldTop && onShortcutMenuClickListener != null) {
+                // Do not cache a compressed cell when the next strip has more room.
+                for (index in 0 until recyclerView.childCount) {
+                    val cell = recyclerView.getChildAt(index)
+                    if (cell.height >= cell.minimumHeight) continue
+                    val holder = recyclerView.getChildViewHolder(cell)
+                    if (holder is ShortcutViewHolder || holder is ShortcutEntryViewHolder) cell.forceLayout()
+                }
+            }
             updateInlineSuggestionClipBounds(recyclerView)
         }
         recyclerViewLayoutListeners[recyclerView] = layoutListener
@@ -1855,7 +2528,15 @@ class SuggestionAdapter internal constructor(
     }
 
     override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        val hasOtherAttachedStrip = attachedRecyclerViews.keys.any {
+            it !== recyclerView && it.isAttachedToWindow && it.isShown
+        }
+        if (!hasOtherAttachedStrip) {
+            onComposingTextWritten()
+            flushStripFrame()
+        }
         CandidateReadingViewport.release(recyclerView)
+        stripTouchGuards.remove(recyclerView)?.let(recyclerView::removeOnItemTouchListener)
         detachInlineSuggestionViews(recyclerView)
         attachedRecyclerViews.remove(recyclerView)?.let(recyclerView::removeItemDecoration)
         inlineScrollListeners.remove(recyclerView)?.let(recyclerView::removeOnScrollListener)
@@ -1867,6 +2548,42 @@ class SuggestionAdapter internal constructor(
             recyclerView.setPadding(padding.left, padding.top, padding.right, padding.bottom)
         }
         super.onDetachedFromRecyclerView(recyclerView)
+    }
+
+    internal fun setBaseHorizontalPadding(
+        recyclerView: RecyclerView,
+        horizontalPaddingPx: Int,
+    ) {
+        val safePadding = horizontalPaddingPx.coerceAtLeast(0)
+        val existing = originalRecyclerViewPadding[recyclerView]
+        if (existing != null) {
+            if (existing.left == safePadding && existing.right == safePadding) {
+                if (
+                    !isInlineSuggestionStripShown() &&
+                    (recyclerView.paddingLeft != safePadding || recyclerView.paddingRight != safePadding)
+                ) {
+                    recyclerView.setPadding(
+                        safePadding,
+                        existing.top,
+                        safePadding,
+                        existing.bottom,
+                    )
+                }
+                return
+            }
+            val updated = Rect(safePadding, existing.top, safePadding, existing.bottom)
+            originalRecyclerViewPadding[recyclerView] = updated
+            if (!isInlineSuggestionStripShown()) {
+                recyclerView.setPadding(updated.left, updated.top, updated.right, updated.bottom)
+            }
+        } else if (recyclerView.paddingLeft != safePadding || recyclerView.paddingRight != safePadding) {
+            recyclerView.setPadding(
+                safePadding,
+                recyclerView.paddingTop,
+                safePadding,
+                recyclerView.paddingBottom,
+            )
+        }
     }
 
     private fun updateInlineSuggestionRecyclerViews() {
@@ -1881,15 +2598,17 @@ class SuggestionAdapter internal constructor(
                 recyclerView.clipToPadding = true
                 recyclerView.post { updateInlineSuggestionClipBounds(recyclerView) }
             } else {
-                originalRecyclerViewPadding[recyclerView]?.let { padding ->
-                    recyclerView.setPadding(
-                        padding.left,
-                        padding.top,
-                        padding.right,
-                        padding.bottom,
-                    )
+                if (!sideCandidateVerticalText) {
+                    originalRecyclerViewPadding[recyclerView]?.let { padding ->
+                        recyclerView.setPadding(
+                            padding.left,
+                            padding.top,
+                            padding.right,
+                            padding.bottom,
+                        )
+                    }
+                    recyclerView.clipToPadding = originalClipToPadding[recyclerView] ?: false
                 }
-                recyclerView.clipToPadding = originalClipToPadding[recyclerView] ?: false
             }
         }
     }
@@ -1935,6 +2654,9 @@ class SuggestionAdapter internal constructor(
     private fun detachInlineSuggestionView(holder: InlineSuggestionViewHolder) {
         holder.inlineView?.let { view ->
             if (view.parent === holder.container) {
+                inlineViewLayoutListeners.remove(view)?.let(view::removeOnLayoutChangeListener)
+                view.clipBounds = null
+            } else if (view.parent == null) {
                 inlineViewLayoutListeners.remove(view)?.let(view::removeOnLayoutChangeListener)
                 view.clipBounds = null
             }
@@ -2070,15 +2792,7 @@ class SuggestionAdapter internal constructor(
     ) {
         val isDynamicColorEnable = DynamicColors.isDynamicColorAvailable()
         Timber.d("SuggestionAdapter onBindClipboardPreviewViewHolder: ${state.clipboardText} ${state.pasteEnabled}")
-        holder.itemView.translationX = if (state.offsetForLeadingShortcutEntry) {
-            -holder.itemView.resources.displayMetrics.density * 28f
-        } else {
-            0f
-        }
-        holder.itemView.updateClipboardPreviewLayout(
-            centerInStrip = state.centerInStrip,
-            addInlineStartMargin = state.addInlineStartMargin
-        )
+        applyClipboardPreviewLayout(holder.itemView, state)
         holder.apply {
             pasteIconParent?.apply {
                 isEnabled = state.pasteEnabled
@@ -2134,21 +2848,32 @@ class SuggestionAdapter internal constructor(
         return !shouldCenterClipboardPreview() && (quickActions.hasAnyAction || showZeroQueryToggle)
     }
 
-    private fun View.updateClipboardPreviewLayout(
-        centerInStrip: Boolean,
-        addInlineStartMargin: Boolean,
+    private fun applyClipboardPreviewLayout(
+        itemView: View,
+        state: ClipboardPreviewState,
     ) {
-        val targetWidth = if (centerInStrip) {
+        val density = itemView.resources.displayMetrics.density
+        if (itemView.translationX != 0f) {
+            itemView.translationX = 0f
+        }
+        val useSinglePassCenteredStrip =
+            state.centerInStrip && floatingPanelWidth <= 0 && !sideCandidateVerticalText
+        (itemView as? ClipboardPreviewContainerView)?.configureCenteredStripLayout(
+            centerInStrip = useSinglePassCenteredStrip,
+            leadingOccupiedWidthPx = (state.leadingOccupiedWidthDp * density).toInt(),
+            minCenteredContentWidthPx = (MIN_CENTERED_CLIPBOARD_PREVIEW_WIDTH_DP * density).toInt(),
+        )
+        val targetWidth = if (state.centerInStrip) {
             ViewGroup.LayoutParams.MATCH_PARENT
         } else {
             ViewGroup.LayoutParams.WRAP_CONTENT
         }
-        val targetStartMargin = if (addInlineStartMargin) {
-            (resources.displayMetrics.density * 8f).toInt()
+        val targetStartMargin = if (!state.centerInStrip && state.addInlineStartMargin) {
+            (density * 8f).toInt()
         } else {
             0
         }
-        val currentLayoutParams = layoutParams ?: return
+        val currentLayoutParams = itemView.layoutParams ?: return
         var changed = false
         if (currentLayoutParams.width != targetWidth) {
             currentLayoutParams.width = targetWidth
@@ -2162,7 +2887,7 @@ class SuggestionAdapter internal constructor(
             changed = true
         }
         if (changed) {
-            layoutParams = currentLayoutParams
+            itemView.layoutParams = currentLayoutParams
         }
     }
 
@@ -2238,8 +2963,8 @@ class SuggestionAdapter internal constructor(
             val adapterPosition = holder.bindingAdapterPosition
             if (adapterPosition != RecyclerView.NO_POSITION) {
                 val currentItem = displayItems.getOrNull(adapterPosition)
-                if (currentItem is SuggestionDisplayItem.ShortcutItem) {
-                    onShortcutItemClickListener?.invoke(currentItem.shortcutType)
+                if (currentItem == item && lastSubmittedDisplayItems.getOrNull(adapterPosition) == item) {
+                    onShortcutItemClickListener?.invoke(item.shortcutType)
                 }
             }
         }
@@ -2247,8 +2972,33 @@ class SuggestionAdapter internal constructor(
 
     private fun onBindShortcutEntryViewHolder(
         holder: ShortcutEntryViewHolder,
+        menu: Boolean,
     ) {
+        val cell = holder.itemView
+        cell.layoutParams = cell.layoutParams.apply {
+            width = cell.context.dpToPx(if (menu) 52 else SHORTCUT_ENTRY_WIDTH_DP)
+        }
+        if (menu) {
+            holder.imageView.bindShortcutMenuButton(cell, shortcutIconColor)
+            cell.setOnClickListener {
+                val position = holder.bindingAdapterPosition
+                if (displayItems.getOrNull(position) == SuggestionDisplayItem.ShortcutMenuItem &&
+                    lastSubmittedDisplayItems.getOrNull(position) == SuggestionDisplayItem.ShortcutMenuItem
+                ) {
+                    onShortcutMenuClickListener?.invoke(it)
+                }
+            }
+            return
+        }
         holder.imageView.apply {
+            background = null
+            isDuplicateParentStateEnabled = false
+            adjustViewBounds = false
+            setPadding(0, 0, 0, 0)
+            layoutParams = layoutParams.apply {
+                width = context.dpToPx(48)
+                height = width
+            }
             setImageResource(R.drawable.more_horiz_24px)
             contentDescription = context.getString(R.string.shortcut_entry_content_description)
             shortcutIconColor?.let { color ->
@@ -2393,11 +3143,57 @@ class SuggestionAdapter internal constructor(
         holder: SuggestionViewHolder,
         item: SuggestionDisplayItem.CandidateItem,
     ) {
+        bindNormalSuggestionPresentation(
+            holder = holder,
+            suggestion = item.candidate,
+            position = item.candidateIndex,
+            allowYomi = true,
+            isHighlighted = item.candidateIndex == highlightedPosition,
+        )
+        holder.itemView.setOnClickListener {
+            if (showingRetainedCandidates || item !in lastSubmittedDisplayItems) return@setOnClickListener
+            onItemClickListener?.invoke(item.candidate, item.candidateIndex)
+        }
+        holder.itemView.setOnLongClickListener {
+            if (showingRetainedCandidates || item !in lastSubmittedDisplayItems) return@setOnLongClickListener true
+            onItemLongClickListener?.invoke(item.candidate, item.candidateIndex)
+            true
+        }
+    }
+
+    private fun onBindZeroQueryNormalCandidateViewHolder(
+        holder: SuggestionViewHolder,
+        item: SuggestionDisplayItem.ZeroQueryNormalCandidateItem,
+    ) {
+        bindNormalSuggestionPresentation(
+            holder = holder,
+            suggestion = item.candidate,
+            position = item.candidateIndex,
+            allowYomi = false,
+            isHighlighted = false,
+        )
+        holder.itemView.setOnClickListener {
+            if (showingRetainedCandidates || lastSubmittedDisplayItems.none { it == item }) return@setOnClickListener
+            onZeroQueryCandidateClickListener?.invoke(item.candidate)
+        }
+        holder.itemView.setOnLongClickListener {
+            true
+        }
+    }
+
+    private fun bindNormalSuggestionPresentation(
+        holder: SuggestionViewHolder,
+        suggestion: Candidate,
+        position: Int,
+        allowYomi: Boolean,
+        isHighlighted: Boolean,
+    ) {
         applyCandidateItemBackground(holder.itemView)
-        val suggestion = item.candidate
-        val position = item.candidateIndex
         val formulaPresentation = suggestion.presentation
         val isFormula = formulaPresentation != null
+        (holder.itemView as? CandidateReadingLayout)?.fitFirstCandidate =
+            allowYomi && position == 0 && !isFormula && floatingPanelWidth == 0 && !sideCandidateVerticalText &&
+                suggestion.string.any { it in 'ぁ'..'ヿ' || it in '一'..'鿿' }
         val paddingLength = if (floatingPanelWidth > 0) 0 else when {
             position == 0 -> 4
             suggestion.string.length == 1 -> 4
@@ -2422,8 +3218,8 @@ class SuggestionAdapter internal constructor(
 
         holder.text.textSize = candidateTextSize
         val yomiPresentation = resolveCandidateYomiPresentation(
-            showCandidateYomiForLiveConversion = showCandidateYomiForLiveConversion,
-            isFirstCandidate = position == 0,
+            showCandidateYomiForLiveConversion = allowYomi && showCandidateYomiForLiveConversion,
+            isFirstCandidate = allowYomi && position == 0,
             suggestion = suggestion,
             readingTextSize = candidateYomiTextSize,
             readingMode = candidateYomiMode
@@ -2450,7 +3246,7 @@ class SuggestionAdapter internal constructor(
 
         val displayedBody = if (suggestion.type == 15.toByte()) readingCorrectionString.first else suggestion.string
         (holder.text as CandidateCharacterTextView).setCharacterIndicators(
-            displayedBody, showCharacterIndicators && !isFormula, paddingLength, position == highlightedPosition, styles = characterStyles
+            displayedBody, showCharacterIndicators && !isFormula, paddingLength, isHighlighted, styles = characterStyles
         )
         holder.typeText.text = candidateLabelPresentation(
             holder.itemView.context, suggestion, showDictionaryCandidateLabels, showCharacterTypeLabels
@@ -2459,12 +3255,78 @@ class SuggestionAdapter internal constructor(
         holder.typeText.maxLines = 1
         holder.typeText.ellipsize = android.text.TextUtils.TruncateAt.END
         holder.typeText.maxWidth = holder.itemView.resources.displayMetrics.widthPixels / 2
-        holder.itemView.isPressed = position == highlightedPosition
+        holder.itemView.isPressed = isHighlighted
+    }
+
+    private fun onBindZeroQueryToggleViewHolder(
+        holder: ZeroQueryToggleViewHolder,
+        item: SuggestionDisplayItem.ZeroQueryToggleItem,
+    ) {
+        val context = holder.itemView.context
+        val density = context.resources.displayMetrics.density
+        applyCandidateItemBackground(holder.itemView)
+        holder.itemView.layoutParams?.let { params ->
+            val targetHeight = when {
+                !item.zeroQueryVisible -> (58f * density).toInt()
+                params is androidx.recyclerview.widget.GridLayoutManager.LayoutParams ->
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                else -> ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+            if (params.height != targetHeight) {
+                params.height = targetHeight
+                holder.itemView.layoutParams = params
+            }
+        }
+        val iconSize = ((if (item.zeroQueryVisible) 36f else 40f) * density).toInt()
+        holder.icon.layoutParams?.let { params ->
+            if (params.width != iconSize || params.height != iconSize) {
+                params.width = iconSize
+                params.height = iconSize
+                holder.icon.layoutParams = params
+            }
+        }
+        val iconResId = if (item.zeroQueryVisible) {
+            R.drawable.shortcut_grid_24
+        } else {
+            com.kazumaproject.core.R.drawable.outline_arrow_left_alt_24
+        }
+        val contentDescriptionResId = if (item.zeroQueryVisible) {
+            R.string.zero_query_toggle_show_empty_content_description
+        } else {
+            R.string.zero_query_toggle_show_candidates_content_description
+        }
+        holder.divider.isVisible = item.zeroQueryVisible
+        holder.divider.setBackgroundColor(
+            candidateDividerColor ?: ContextCompat.getColor(
+                context,
+                com.kazumaproject.core.R.color.sub_text_color,
+            )
+        )
+        holder.icon.backgroundTintList = inlineSuggestionIconBackgroundTint
+        holder.icon.background = if (item.zeroQueryVisible) {
+            null
+        } else {
+            ContextCompat.getDrawable(context, com.kazumaproject.core.R.drawable.suggestion_icon_bg)
+        }
+        // Reload even when the resource is unchanged so vector XML tint is restored cleanly on reuse.
+        holder.icon.setImageDrawable(ContextCompat.getDrawable(context, iconResId)?.mutate())
+        val iconTint = if (floatingPanelWidth > 0) {
+            shortcutIconColor ?: candidateTextColor
+        } else {
+            candidateTextColor ?: shortcutIconColor
+        }
+        if (iconTint != null) {
+            holder.icon.imageTintList = android.content.res.ColorStateList.valueOf(iconTint)
+        }
+        val description = context.getString(contentDescriptionResId)
+        holder.icon.contentDescription = description
+        holder.itemView.contentDescription = description
+        holder.itemView.isPressed = false
         holder.itemView.setOnClickListener {
-            onItemClickListener?.invoke(suggestion, position)
+            if (showingRetainedCandidates || item !in lastSubmittedDisplayItems) return@setOnClickListener
+            onZeroQueryCloseClickListener?.invoke()
         }
         holder.itemView.setOnLongClickListener {
-            onItemLongClickListener?.invoke(suggestion, position)
             true
         }
     }
@@ -2480,6 +3342,9 @@ class SuggestionAdapter internal constructor(
         }
         holder.itemView.isPressed = false
         holder.itemView.setOnClickListener {
+            if (showingRetainedCandidates || SuggestionDisplayItem.ZeroQueryCloseItem !in lastSubmittedDisplayItems) {
+                return@setOnClickListener
+            }
             onZeroQueryCloseClickListener?.invoke()
         }
         holder.itemView.setOnLongClickListener {
@@ -2502,6 +3367,7 @@ class SuggestionAdapter internal constructor(
         }
         holder.itemView.isPressed = false
         holder.itemView.setOnClickListener {
+            if (showingRetainedCandidates || item !in lastSubmittedDisplayItems) return@setOnClickListener
             onZeroQueryCandidateClickListener?.invoke(item.candidate)
         }
         holder.itemView.setOnLongClickListener {
@@ -2554,9 +3420,11 @@ class SuggestionAdapter internal constructor(
 
         holder.itemView.isPressed = position == highlightedPosition
         holder.itemView.setOnClickListener {
+            if (lastSubmittedDisplayItems.none { it == item }) return@setOnClickListener
             onItemClickListener?.invoke(suggestion, position)
         }
         holder.itemView.setOnLongClickListener {
+            if (lastSubmittedDisplayItems.none { it == item }) return@setOnLongClickListener true
             onItemLongClickListener?.invoke(suggestion, position)
             true
         }
@@ -2663,6 +3531,7 @@ class SuggestionAdapter internal constructor(
     }
 
     fun updateHighlightPosition(newPosition: Int) {
+        if (newPosition != RecyclerView.NO_POSITION) flushStripFrame()
         val previous = highlightedPosition
         highlightedPosition = newPosition
         if (previous != RecyclerView.NO_POSITION) {

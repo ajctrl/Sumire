@@ -6,6 +6,9 @@ interface SystemNgramDictionary {
     val ruleCount: Int
     val storageBytes: Int
 
+    /** Literal surface lookup for display ordering, independent of the conversion path. */
+    fun matchesStandaloneWord(word: String): Boolean = false
+
     /** Whole-input literal node only; corrected readings differing from the original input cannot match. */
     fun matchesStandaloneNode(node: Node, input: String?): Boolean = false
 
@@ -32,6 +35,12 @@ interface SystemNgramDictionary {
 
     /** Returns false only when no rule can use [node] as its first node. */
     fun mayMatchFirstNode(node: Node): Boolean = true
+
+    /**
+     * Raw packed binary blobs `(bytes, standalone)` backing this dictionary for native C++ evaluation.
+     * Returns empty when backed by a custom or non-packed implementation so callers fall back to Kotlin.
+     */
+    fun rawPackedTables(): List<Pair<ByteArray, Boolean>> = emptyList()
 }
 
 object EmptySystemNgramDictionary : SystemNgramDictionary {

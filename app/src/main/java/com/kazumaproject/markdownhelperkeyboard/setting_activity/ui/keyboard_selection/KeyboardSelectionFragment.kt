@@ -1,6 +1,8 @@
 package com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.keyboard_selection
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.Menu
@@ -9,6 +11,8 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
 import androidx.core.view.MenuHost
 import androidx.core.view.MenuProvider
@@ -31,6 +35,7 @@ import com.kazumaproject.markdownhelperkeyboard.keyboard_presentation.keyboardSe
 import com.kazumaproject.markdownhelperkeyboard.repository.KeyboardRepository
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.AppPreference
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.CommonPreferenceFragment
+import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.ResponsiveSettingsLayout
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.navigateSafely
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -48,18 +53,53 @@ class KeyboardSelectionFragment : Fragment() {
     private lateinit var itemTouchHelper: ItemTouchHelper
     private var layouts = emptyList<com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.CustomKeyboardLayout>()
     private var lastUsed: KeyboardPreviewTarget? = null
+    private val voiceAudioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        runCatching {
+            AppPreference.voice_audio_permission_permanently_denied =
+                if (granted) {
+                    false
+                } else {
+                    !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+                }
+        }
+        val ctx = context ?: return@registerForActivityResult
+        Toast.makeText(
+            ctx,
+            if (granted) R.string.voice_keyboard_permission_granted_toast
+            else R.string.voice_keyboard_permission_denied_toast,
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = FragmentKeyboardSelectionBinding.inflate(inflater, container, false)
         return binding.root
     }
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        ResponsiveSettingsLayout.applyCenteredMaxWidth(binding.root)
         adapter = KeyboardSelectionAdapter(
             onStartDrag = { itemTouchHelper.startDrag(it) },
             onToggle = { type, enabled ->
                 val order = viewModel.uiState.value.keyboards.toMutableList()
-                if (enabled) order.add(type) else if (order.size > 1) order.remove(type) else
+                if (enabled) {
+                    order.add(type)
+                    if (type == KeyboardType.VOICE) {
+                        requestVoicePermissionIfNeeded()
+                    }
+                } else if (order.size > 1) {
+                    order.remove(type)
+                    if (order.singleOrNull() == KeyboardType.VOICE) {
+                        Toast.makeText(
+                            requireContext(),
+                            R.string.voice_keyboard_only_voice_warning,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                } else {
                     Toast.makeText(requireContext(), R.string.settings_keyboard_last_required, Toast.LENGTH_SHORT).show()
+                }
                 updateOrder(order.distinct())
                 render()
             },
@@ -129,16 +169,39 @@ class KeyboardSelectionFragment : Fragment() {
             } else false
         }, viewLifecycleOwner, Lifecycle.State.RESUMED)
     }
-    override fun onDestroyView() { itemTouchHelper.attachToRecyclerView(null); _binding = null; super.onDestroyView() }
+    private fun requestVoicePermissionIfNeeded() {
+        val ctx = context ?: return
+        val granted = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            runCatching { AppPreference.voice_audio_permission_requested_once = true }
+            voiceAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            runCatching { AppPreference.voice_audio_permission_permanently_denied = false }
+        }
+    }
+
+    override fun onDestroyView() {
+        ResponsiveSettingsLayout.detach(_binding?.root)
+        itemTouchHelper.attachToRecyclerView(null)
+        binding.keyboardSelectionView.adapter = null
+        _binding = null
+        super.onDestroyView()
+    }
 }
 
 fun Context.getKeyboardDisplayName(keyboardType: KeyboardType): String = getString(when (keyboardType) {
     KeyboardType.TENKEY -> R.string.settings_keyboard_tenkey
+    KeyboardType.ADAPTIVE_TENKEY -> R.string.fit_tenkey_title
     KeyboardType.MORSE -> R.string.morse_title
     KeyboardType.GOJUON -> R.string.keyboard_type_gojuon
     KeyboardType.QWERTY -> R.string.settings_keyboard_qwerty
     KeyboardType.ROMAJI -> R.string.settings_keyboard_romaji
+    KeyboardType.ADAPTIVE_QWERTY -> R.string.fit_qwerty_title
     KeyboardType.SUMIRE -> R.string.settings_keyboard_sumire
     KeyboardType.CUSTOM -> R.string.category_custom_keyboard_title
     KeyboardType.SPLIT -> R.string.split_keyboard_title
+    KeyboardType.VOICE -> R.string.keyboard_type_voice
 })

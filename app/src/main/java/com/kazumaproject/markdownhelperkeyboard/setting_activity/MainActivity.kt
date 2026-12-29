@@ -13,6 +13,7 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.graphics.Insets
 import androidx.core.view.MenuProvider
@@ -31,9 +32,11 @@ import androidx.navigation.fragment.NavHostFragment
 import androidx.navigation.ui.AppBarConfiguration
 import androidx.navigation.ui.NavigationUI
 import androidx.navigation.ui.setupActionBarWithNavController
-import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.navigation.NavigationBarView
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.DynamicColorsOptions
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.ui.keyboardEditorViewModel
 import com.kazumaproject.markdownhelperkeyboard.local_font.LocalFontRepository
 import com.kazumaproject.markdownhelperkeyboard.R
 import com.kazumaproject.markdownhelperkeyboard.databinding.ActivityMainBinding
@@ -44,6 +47,7 @@ import javax.inject.Provider
 import android.widget.FrameLayout
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.SettingsLoadingUi
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.SettingsLoadStage
+import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.navigateSafely
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.settingsIo
 import kotlinx.coroutines.Job
 import com.kazumaproject.core.R as CoreR
@@ -56,12 +60,14 @@ class MainActivity : AppCompatActivity() {
     @Inject
     lateinit var localFontRepositoryProvider: Provider<LocalFontRepository>
     private var initializationJob: Job? = null
+    private var releaseNotesWarmupJob: Job? = null
     private lateinit var initializationUi: SettingsLoadingUi
     private lateinit var contentContainer: FrameLayout
     private lateinit var appPreference: AppPreference
     private lateinit var binding: ActivityMainBinding
     private lateinit var mainNavController: NavController
-    private var bottomNavigationView: BottomNavigationView? = null
+    private var bottomNavigationView: NavigationBarView? = null
+    private var keyboardEditorExitDialog: AlertDialog? = null
     private lateinit var navigationStore: SettingsNavigationStore
     private lateinit var navigationDrawer: SettingsNavigationDrawer
     private lateinit var appBarConfiguration: AppBarConfiguration
@@ -104,12 +110,14 @@ class MainActivity : AppCompatActivity() {
         R.id.candidateHeightLandscapeSettingFragment,
         R.id.candidateHeightDefaultsFragment,
         R.id.localFontSettingsFragment,
+        R.id.usabilityOnboardingFragment,
     )
     private val destinationsWithOwnToolbar = setOf(
         R.id.candidateViewHeightSettingFragment,
         R.id.candidateHeightLandscapeSettingFragment,
         R.id.candidateHeightDefaultsFragment,
         R.id.shortcutToolbarSizeSettingFragment,
+        R.id.usabilityOnboardingFragment,
     )
     private val destinationsWithoutSharedActionBar =
         destinationsWithOwnToolbar + R.id.enableKeyboardFragment
@@ -260,6 +268,7 @@ class MainActivity : AppCompatActivity() {
         setupSettingHomeSwitchMenu(navController)
         applySettingHomeModeFromPreference(navController)
         navController.addOnDestinationChangedListener { _, destination, _ ->
+            keyboardEditorExitDialog?.dismiss()
             currentDestinationId = destination.id
             if (destination.id == R.id.navigation_setting ||
                 destination.id == R.id.settingMainFragment
@@ -330,12 +339,58 @@ class MainActivity : AppCompatActivity() {
             return true
         }
         val navController = currentNavController()
+        if (navController.currentDestination?.id == R.id.keyboardEditorFragment) {
+            leaveKeyboardLayoutEditor()
+            return true
+        }
         val current = (supportFragmentManager.findFragmentById(R.id.nav_host_fragment_activity_main) as? androidx.navigation.fragment.NavHostFragment)?.childFragmentManager?.primaryNavigationFragment
         if (current is com.kazumaproject.markdownhelperkeyboard.sumire_popup.PopupMapEditorFragment) {
             current.leaveEditor()
             return true
         }
         return NavigationUI.navigateUp(navController, appBarConfiguration) || super.onSupportNavigateUp()
+    }
+
+    internal fun leaveKeyboardLayoutEditor() {
+        val navController = currentNavController()
+        if (navController.currentDestination?.id == R.id.keyboardEditorFragment) {
+            navigateAwayFromKeyboardEditor(navController) { true }
+        }
+    }
+
+    private fun navigateAwayFromKeyboardEditor(
+        navController: NavController,
+        navigate: () -> Boolean,
+    ): Boolean {
+        val source = navController.currentBackStackEntry ?: return navigate()
+        val needsConfirmation = when (source.destination.id) {
+            R.id.keyboardEditorFragment -> navController.keyboardEditorViewModel(this).hasUnsavedChanges()
+            // The key editor keeps pending changes locally until Done applies them to the layout.
+            R.id.keyEditorFragment -> true
+            else -> return navigate()
+        }
+
+        fun leave(): Boolean {
+            if (navController.currentBackStackEntry !== source) return false
+            // Remove the editor before NavigationUI saves the outgoing tab's back stack.
+            return navController.popBackStack(R.id.keyboardEditorFragment, inclusive = true) &&
+                navigate()
+        }
+
+        if (!needsConfirmation) return leave()
+        if (keyboardEditorExitDialog?.isShowing == true) return false
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.editor_unsaved_changes_title)
+            .setMessage(R.string.editor_unsaved_changes_message)
+            .setPositiveButton(R.string.editor_discard_changes) { _, _ -> leave() }
+            .setNegativeButton(R.string.editor_continue_editing, null)
+            .create()
+        keyboardEditorExitDialog = dialog
+        dialog.setOnDismissListener {
+            if (keyboardEditorExitDialog === dialog) keyboardEditorExitDialog = null
+        }
+        dialog.show()
+        return false
     }
 
     private fun updateSharedActionBarVisibility(destinationId: Int) {
@@ -356,12 +411,36 @@ class MainActivity : AppCompatActivity() {
     private fun handleSettingRequest(request: String?): Boolean {
         return when (request) {
             "setting_fragment_request" -> {
-                navigateToPreferredSettingHome(currentNavController())
+                val navController = currentNavController()
+                navigateAwayFromKeyboardEditor(navController) {
+                    navigateToPreferredSettingHome(navController)
+                }
                 true
             }
 
             "dictionary_fragment_request" -> {
-                currentNavController().navigate(R.id.navigation_learn_dictionary)
+                val navController = currentNavController()
+                navigateAwayFromKeyboardEditor(navController) {
+                    navController.navigate(R.id.navigation_learn_dictionary)
+                    true
+                }
+                true
+            }
+
+            "voice_input_fragment_request" -> {
+                val navController = currentNavController()
+                navigateAwayFromKeyboardEditor(navController) {
+                    navController.navigate(R.id.voiceInputPreferenceFragment)
+                    true
+                }
+                true
+            }
+
+            "onboarding_fragment_request" -> {
+                val navController = currentNavController()
+                navigateAwayFromKeyboardEditor(navController) {
+                    navController.navigateSafely(R.id.usabilityOnboardingFragment)
+                }
                 true
             }
 
@@ -415,14 +494,24 @@ class MainActivity : AppCompatActivity() {
             }
     }
 
-    private fun ensureBottomNavigation(navController: NavController): BottomNavigationView {
+    private fun shouldUseNavigationRail(): Boolean =
+        binding.navViewContainer.layoutParams?.height == 0
+
+    private fun ensureBottomNavigation(navController: NavController): NavigationBarView {
         bottomNavigationView?.let { return it }
-        val navView = layoutInflater.inflate(
-            R.layout.view_legacy_bottom_navigation,
+        val layoutRes = if (shouldUseNavigationRail()) {
+            R.layout.view_legacy_navigation_rail
+        } else {
+            R.layout.view_legacy_bottom_navigation
+        }
+        val inflated = layoutInflater.inflate(
+            layoutRes,
             binding.navViewContainer,
             false,
-        ) as BottomNavigationView
-        binding.navViewContainer.addView(navView)
+        )
+        val navView = (inflated as? NavigationBarView)
+            ?: inflated.findViewById(R.id.nav_view)
+        binding.navViewContainer.addView(inflated)
         setupBottomNavigation(navView, navController)
         bottomNavigationView = navView
         bottomDrag = SettingsBottomDrag(navView, navigationStore, ::renderBottomNavigation)
@@ -431,24 +520,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupBottomNavigation(
-        navView: BottomNavigationView,
+        navView: NavigationBarView,
         navController: NavController,
     ) {
-        navView.setOnItemSelectedListener { item ->
-            if (item.itemId == R.id.navigation_setting) {
-                navigateToPreferredSettingHome(navController)
-                true
-            } else if (item.itemId == R.id.settingSearchFragment) {
-                navController.navigate(item.itemId, navigationArguments(item.itemId), NavOptions.Builder()
-                    .setLaunchSingleTop(true).setPopUpTo(navController.graph.findStartDestination().id, false).build())
-                true
-            } else {
-                NavigationUI.onNavDestinationSelected(item, navController)
+        fun selectDestination(item: MenuItem): Boolean {
+            return navigateAwayFromKeyboardEditor(navController) {
+                if (item.itemId == R.id.navigation_setting) {
+                    navigateToPreferredSettingHome(navController)
+                    true
+                } else if (item.itemId == R.id.settingSearchFragment) {
+                    navController.navigate(item.itemId, navigationArguments(item.itemId), NavOptions.Builder()
+                        .setLaunchSingleTop(true).setPopUpTo(navController.graph.findStartDestination().id, false).build())
+                    true
+                } else {
+                    NavigationUI.onNavDestinationSelected(item, navController)
+                }
             }
         }
+        navView.setOnItemSelectedListener(::selectDestination)
         navView.setOnItemReselectedListener { item ->
-            if (item.itemId == R.id.navigation_setting) {
-                navigateToPreferredSettingHome(navController)
+            val currentDestination = navController.currentDestination?.id
+            if (item.itemId == R.id.navigation_setting ||
+                currentDestination == R.id.keyboardEditorFragment ||
+                currentDestination == R.id.keyEditorFragment
+            ) {
+                selectDestination(item)
             }
         }
     }
@@ -465,9 +561,15 @@ class MainActivity : AppCompatActivity() {
         binding.settingsDrawerContent.layoutParams = binding.settingsDrawerContent.layoutParams.apply { this.width = width }
         navigationDrawer = SettingsNavigationDrawer(this, navigationStore) { item ->
             binding.settingsDrawerLayout.closeDrawer(GravityCompat.START)
-            if (item.key == "home") navigateToPreferredSettingHome(navController)
-            else navController.navigate(item.destination, navigationArguments(item.destination), NavOptions.Builder().setLaunchSingleTop(true)
-                .setPopUpTo(navController.graph.findStartDestination().id, false).build())
+            navigateAwayFromKeyboardEditor(navController) {
+                if (item.key == "home") {
+                    navigateToPreferredSettingHome(navController)
+                } else {
+                    navController.navigate(item.destination, navigationArguments(item.destination), NavOptions.Builder().setLaunchSingleTop(true)
+                        .setPopUpTo(navController.graph.findStartDestination().id, false).build())
+                    true
+                }
+            }
         }
         binding.settingsDrawerContent.addView(navigationDrawer)
         navigationDrawer.restoreState(restoredNavigationState)
@@ -518,12 +620,16 @@ class MainActivity : AppCompatActivity() {
             .mapNotNull { com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.SettingDestinations.destinationId(it.destination) } +
             com.kazumaproject.markdownhelperkeyboard.ime_service.state.KeyboardType.entries.map {
                 com.kazumaproject.markdownhelperkeyboard.keyboard_presentation.keyboardSettingsDestination(it)
-            }
+            } + R.id.releaseNotesFragment
         val bottomDestination = if (!directlyRepresented && destination in basicPages) R.id.navigation_setting else resolved
         for (index in 0 until menu.size()) menu.getItem(index).isChecked = menu.getItem(index).itemId == bottomDestination
     }
 
     override fun onDestroy() {
+        keyboardEditorExitDialog?.dismiss()
+        bottomDrag?.release()
+        bottomDrag = null
+        bottomNavigationView = null
         if (::navigationStore.isInitialized) androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
             .unregisterOnSharedPreferenceChangeListener(navigationPreferencesListener)
         super.onDestroy()
@@ -537,6 +643,34 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onPrepareMenu(menu: Menu) {
+                    val isNewHome = currentDestinationId == R.id.navigation_setting
+                    menu.findItem(R.id.setting_home_search_button)?.isVisible = isNewHome
+                    menu.findItem(R.id.action_setting_release_notes)?.apply {
+                        isVisible = isNewHome
+                        if (isNewHome) {
+                            val cachedUnread = com.kazumaproject.markdownhelperkeyboard.setting_activity.release_notes.ReleaseNotesRepository
+                                .hasUnreadCached(this@MainActivity, appPreference.last_seen_release_notes_version_code)
+                            if (cachedUnread == null && releaseNotesWarmupJob?.isActive != true) {
+                                releaseNotesWarmupJob = lifecycleScope.launch {
+                                    settingsIo(SettingsLoadStage.PREFERENCES) {
+                                        com.kazumaproject.markdownhelperkeyboard.setting_activity.release_notes.ReleaseNotesRepository
+                                            .load(this@MainActivity)
+                                    }
+                                    if (!isFinishing && !isDestroyed) invalidateOptionsMenu()
+                                }
+                            }
+                            val hasUnread = cachedUnread == true
+                            setIcon(
+                                if (hasUnread) R.drawable.ic_gboard_notifications_unread_24
+                                else R.drawable.ic_gboard_notifications_24
+                            )
+                            val desc = getString(
+                                if (hasUnread) R.string.release_notes_menu_unread_description
+                                else R.string.release_notes_menu_title
+                            )
+                            androidx.core.view.MenuItemCompat.setContentDescription(this, desc)
+                        }
+                    }
                     updateSettingHomeSwitchMenuItem(
                         menu.findItem(R.id.action_switch_setting_home)
                     )
@@ -544,6 +678,21 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
                     return when (menuItem.itemId) {
+                        R.id.setting_home_search_button -> {
+                            if (currentDestinationId != R.id.navigation_setting) return true
+                            navController.navigateSafely(
+                                R.id.settingSearchFragment,
+                                navigationArguments(R.id.settingSearchFragment),
+                            )
+                            true
+                        }
+
+                        R.id.action_setting_release_notes -> {
+                            if (currentDestinationId != R.id.navigation_setting) return true
+                            navController.navigateSafely(R.id.releaseNotesFragment)
+                            true
+                        }
+
                         R.id.action_switch_setting_home -> {
                             switchSettingHome(navController)
                             true
@@ -567,11 +716,13 @@ class MainActivity : AppCompatActivity() {
 
         if (appPreference.setting_use_new_home_screen_preference) {
             item.setTitle(R.string.settings_legacy_short)
+            item.setIcon(null)
+            item.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         } else {
             item.setTitle(R.string.settings_new_short)
+            item.setIcon(null)
+            item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS or MenuItem.SHOW_AS_ACTION_WITH_TEXT)
         }
-        item.setIcon(null)
-        item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS or MenuItem.SHOW_AS_ACTION_WITH_TEXT)
     }
 
     private fun switchSettingHome(navController: NavController) {

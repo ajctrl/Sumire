@@ -19,6 +19,9 @@ class CompositeSystemNgramDictionary(
     override val ruleCount: Int = dictionaries.sumOf { it.ruleCount }
     override val storageBytes: Int = dictionaries.sumOf { it.storageBytes }
 
+    override fun matchesStandaloneWord(word: String): Boolean =
+        dictionaries.any { it.matchesStandaloneWord(word) }
+
     override fun matchesStandaloneNode(node: Node, input: String?): Boolean =
         dictionaries.any { it.matchesStandaloneNode(node, input) }
 
@@ -40,4 +43,14 @@ class CompositeSystemNgramDictionary(
 
     override fun mayMatchFirstNode(node: Node): Boolean =
         dictionaries.any { it.mayMatchFirstNode(node) }
+
+    override fun rawPackedTables(): List<Pair<ByteArray, Boolean>> {
+        val all = ArrayList<Pair<ByteArray, Boolean>>(dictionaries.size)
+        for (d in dictionaries) {
+            val part = d.rawPackedTables()
+            if (part.isEmpty()) return emptyList()
+            all.addAll(part)
+        }
+        return all
+    }
 }

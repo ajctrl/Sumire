@@ -3,10 +3,56 @@ package com.kazumaproject.markdownhelperkeyboard.converter.mozc
 import com.kazumaproject.graph.MozcNodeAttributes
 import com.kazumaproject.graph.MozcNodeType
 import com.kazumaproject.graph.Node
+import com.kazumaproject.markdownhelperkeyboard.converter.native_engine.ConverterNativeBridge
 
 class MozcSegmenter(
     private val data: MozcSegmenterData,
 ) {
+    @Volatile
+    private var nativeHandleInitialized: Boolean = false
+
+    @Volatile
+    private var cachedNativeHandle: Long = 0L
+
+    @Volatile
+    private var nativeHandleRef: ConverterNativeBridge.OwnedNativeHandleRef? = null
+
+    val nativeHandle: Long
+        get() {
+            if (!ConverterNativeBridge.isAvailable) return 0L
+            if (nativeHandleInitialized) return cachedNativeHandle
+            synchronized(this) {
+                if (nativeHandleInitialized) return cachedNativeHandle
+                val handle = runCatching {
+                    ConverterNativeBridge.nativeCreateMozcSegmenter(
+                        lNumElements = data.lNumElements,
+                        lTable = data.lTable,
+                        rTable = data.rTable,
+                        bitArrayData = data.bitArrayData,
+                        boundaryData = data.boundaryData,
+                    )
+                }.getOrDefault(0L)
+                cachedNativeHandle = handle
+                nativeHandleRef = ConverterNativeBridge.trackOwnedNativeHandle(
+                    owner = this,
+                    handle = handle,
+                    releaser = ConverterNativeBridge::nativeReleaseMozcSegmenter,
+                )
+                nativeHandleInitialized = true
+                return cachedNativeHandle
+            }
+        }
+
+    fun releaseNativeHandle() {
+        val ref = synchronized(this) {
+            val current = nativeHandleRef
+            nativeHandleRef = null
+            cachedNativeHandle = 0L
+            nativeHandleInitialized = true
+            current
+        }
+        ConverterNativeBridge.releaseTrackedNativeHandle(ref)
+    }
     fun isBoundary(
         left: Node,
         right: Node,
