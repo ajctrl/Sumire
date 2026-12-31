@@ -168,12 +168,21 @@ class ResolverTests(unittest.TestCase):
                 send.assert_called_once()
         self.assertFalse(self.ledger.exists())
 
+    def test_nonblocking_warning_is_one_annotation_even_after_resume(self):
+        answer = {"requires_review": False, "reason": "上流の懸念%0A\r\n::error::text"}
+        with patch.object(self.client, "complete", return_value=answer) as run, patch("builtins.print") as log:
+            self.client.assess_update("tree")
+            codex.Resolver().assess_update("tree")
+        run.assert_called_once()
+        self.assertEqual([call.args for call in log.call_args_list],
+                         [("::warning::Sumire upstream: 上流の懸念%250A%0D%0A::error::text",)] * 2)
+
     def test_whole_update_review_is_reused_only_for_the_same_staged_tree(self):
         with patch.object(self.client, "complete", side_effect=[
-                {"requires_review": False}, {"requires_review": True, "reason": "大規模な設計変更"}]) as run:
+                {"requires_review": False}, {"requires_review": True, "reason": "同期通知が欠落"}]) as run:
             for _ in range(2):
                 self.client.assess_update("review-base to tree-a")
-                with self.assertRaisesRegex(codex.policy.ReviewRequired, "大規模"):
+                with self.assertRaisesRegex(codex.policy.ReviewRequired, "同期通知が欠落"):
                     self.client.assess_update("review-base to tree-b")
         self.assertEqual([call.args[0]["input"] for call in run.call_args_list],
                          ["review-base to tree-a", "review-base to tree-b"])

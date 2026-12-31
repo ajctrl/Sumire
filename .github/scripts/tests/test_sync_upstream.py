@@ -167,12 +167,22 @@ class MergeTests(MergeFixture):
         paths = self.prepare_document_conflicts(9)
         changed = {str(path): {"text": "combined prose\n", "executable": False} for path in paths}
         changed["related.kt"] = {"text": "related adjustment\n", "executable": False}
-        repair = {"completed": True, "requires_review": False, "reason": "通常の更新", "edits": changed}
+        repair = {"completed": True, "requires_review": False, "reason": "上流の表示変更", "edits": changed}
         with patch.dict(os.environ, OPENAI_API_KEY="test-only", OPENAI_BUDGET_FILE=str(self.root / "ledger")), \
+                patch("builtins.print") as log, \
                 patch.object(sync.conflict_resolver.Resolver, "complete",
-                             side_effect=[repair, {"requires_review": False}]) as complete:
+                             side_effect=[repair, {"requires_review": False, "reason": ""}]) as complete:
             self.invoke()
+        log.assert_any_call("::warning::Sumire upstream: 上流の表示変更")
+        self.record_review.assert_not_called()
         edit, review = complete.call_args_list
+        for stage in (edit, review):
+            instructions = stage.args[0]["instructions"]
+            self.assertIn(sync.conflict_resolver.transport.UPDATE_POLICY, instructions)
+            self.assertIn("Sumire Sync", instructions)
+            self.assertIn("concrete serious risk", instructions)
+            self.assertIn("continue to CI", instructions)
+        self.assertIn("repair fork incompatibilities", edit.args[0]["instructions"])
         self.assertTrue(edit.kwargs["editable"])
         self.assertEqual(review.args[1], "complete update")
         self.assertFalse(review.kwargs.get("editable", False))
@@ -476,7 +486,7 @@ class MergeTests(MergeFixture):
         self.assertEqual(sync.release_merge_base(self.initial, latest, base), self.target)
 
     def test_candidate_from_old_merge_policy_is_not_reused(self):
-        with patch.object(sync.conflict_resolver.policy, "VERSION", "codex-validation-ten-repairs-v6"):
+        with patch.object(sync.conflict_resolver.policy, "VERSION", "codex-validation-ten-repairs-v7"):
             self.invoke()
         branch = self.git("branch", "--show-current")
         self.git("switch", "dev")
