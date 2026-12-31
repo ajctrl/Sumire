@@ -63,12 +63,15 @@ jobs:
         uses: actions/cache@v5
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
           key: ${{ runner.os }}-fast-input-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-fast-input-gradle-
             ${{ runner.os }}-gradle-
+
+      - name: Prepare verified Nazuna model
+        run: python3 .github/scripts/nazuna-model.py prepare
 
       - name: Cache Zenz model
         uses: actions/cache@v5
@@ -90,7 +93,6 @@ jobs:
           FAST_INPUT_CAPTURE_VISUALS: ${{ inputs.capture_visuals }}
           FAST_INPUT_START_CASE: ${{ inputs.start_case }}
           FAST_INPUT_END_CASE: ${{ inputs.end_case }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         with:
           api-level: 35
           target: google_apis

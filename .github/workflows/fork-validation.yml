@@ -22,13 +22,17 @@ jobs:
       matrix:
         edition: [Lite, Full]
     steps:
-      - name: Check out Maven mirror setup from the workflow revision
+      - name: Check out build helpers from the workflow revision
         uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
-          sparse-checkout: .github/actions/setup-maven-mirror
+          sparse-checkout: |
+            .github/actions/setup-maven-mirror
+            .github/scripts
           persist-credentials: false
       - uses: ./.github/actions/setup-maven-mirror
+      - name: Keep the model pins from the workflow revision
+        run: cp .github/scripts/nazuna-model.py "$RUNNER_TEMP/"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -44,7 +48,7 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: false
+          cache-read-only: ${{ matrix.edition == 'Full' }}
       - name: Install SDK
         run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'build-tools;35.0.0' 'ndk;29.0.14206865' 'cmake;3.22.1'
       - name: Test update automation and fork invariants
@@ -55,6 +59,9 @@ jobs:
         run: |
           python3 tools/classified-dictionaries/prepare.py --check
           python3 -m unittest discover -s tools/release -v
+      - name: Prepare verified Nazuna model
+        if: matrix.edition == 'Full'
+        run: python3 "$RUNNER_TEMP/nazuna-model.py" prepare
       - name: Build ${{ matrix.edition }} Debug
         id: build
         run: ./gradlew :app:assemble${{ matrix.edition }}StandardDebug --stacktrace --no-daemon --max-workers=2
