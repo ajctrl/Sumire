@@ -5,7 +5,7 @@ import re
 
 
 # Persisted in update commits and repair checkpoints.
-VERSION = "codex-validation-ten-repairs-v7"
+VERSION = "codex-validation-ten-repairs-v8"
 HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)"
                   r"^=======\r?\n(.*?)^>>>>>>> [^\n]*(?:\n|$)", re.M | re.S)
 MARKER = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})(?: |\r?$)", re.M)

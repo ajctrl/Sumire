@@ -346,7 +346,7 @@ class GatewayTests(unittest.TestCase):
             changed = {"Feature.kt": {"text": "merged code\n", "executable": False},
                        "related.kt": {"text": "related adjustment\n", "executable": False}}
             with patch.object(self.resolver, "complete", return_value={
-                    "completed": True, "requires_review": False, "reason": "通常の更新", "edits": changed}):
+                    "completed": True, "requires_review": False, "reason": "", "edits": changed}):
                 self.resolver.repair_update(conflict)
             self.assertEqual(Path("related.kt").read_text(), "related adjustment\n")
             Path("Feature.kt").write_text(conflict[0][1])

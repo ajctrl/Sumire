@@ -111,8 +111,8 @@ class RepairIntegrationTests(fixtures.MergeFixture):
             if error:
                 raise error
             if not editable:
-                return {"requires_review": False, "reason": "通常の更新"}
-            return {"completed": True, "requires_review": False, "reason": "diagnosed failure", "edits": edits or {}}
+                return {"requires_review": False, "reason": ""}
+            return {"completed": True, "requires_review": False, "reason": "", "edits": edits or {}}
         def api(path):
             if path.endswith("/git/ref/heads/dev"):
                 return {"object": {"sha": self.base}}
