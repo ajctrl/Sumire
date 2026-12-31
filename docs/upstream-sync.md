@@ -279,6 +279,16 @@ MushroomとNazunaは再利用ワークフローとして直接呼び出し、す
 Nazuna は Full に同梱するモデルの SHA-256 と x86_64 用ライブラリを確認し、Lite に AI モデルやライブラリが含まれていないことを検査します。
 端末テストは Sumire のテスト APK（`com.example.sumire.test`）で実行します。
 
+Full の CI は [nazuna-model.py](../.github/scripts/nazuna-model.py) で、対象の `app/build.gradle`
+の SHA-256 に対応する本家の公開済み Full APK（v1.7.205 または v1.7.211）を取得します。
+APK は実行せず、同梱の GGUF だけを照合して `NAZUNA_MODEL_PATH` で Gradle に渡します。
+未登録のハッシュや内容の不一致は検証失敗となります。モデル変更時は配布条件と本家の公開物を
+確認してからハッシュとタグを追加してください。Lite 単独の検証ではモデルを取得しません。
+
+Nazuna の端末テストはビルドと同じランナーで実行します。モデルや Full のテスト用 APK を
+Actions の共有キャッシュや成果物に保存しません。署名済み Full APK は公開用の成果物に
+含める前にも、各 ABI のモデルを照合します。
+
 検証用ジョブには書き込みトークンや署名Secretを渡しません。
 マージ直前にPRのSHAと `dev` のSHAを再確認します。ブランチ保護や必須レビューを迂回しません。
 
@@ -375,7 +385,7 @@ Git競合のない更新でも、失敗原因に必要なコード・テスト�
 - 必須レビュー等を設定した場合、その条件が満たされるまでマージAPIは失敗します。
 - 署名Secret: `KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`。
   未設定の場合は対応する `ANDROID_KEYSTORE_*` / `ANDROID_KEY_*` にフォールバックします。
-  既存リリースと同じ署名を使ってください。必要なモデルに認証が必要な場合は `HF_TOKEN` も設定します。
+  既存リリースと同じ署名を使ってください。Nazuna の取得に `HF_TOKEN` は不要です。
 
 ## 停止した場合
 

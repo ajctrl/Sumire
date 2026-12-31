@@ -29,7 +29,6 @@ jobs:
     env:
       ZENZ_MODEL_CACHE_DIR: ${{ github.workspace }}/.zenz-model-cache
       ZENZ_DEBUG_NATIVE_ABIS: x86_64
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
     steps:
       - name: Checkout code
@@ -54,12 +53,15 @@ jobs:
         uses: actions/cache@v5
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
           key: ${{ runner.os }}-keyboard-size-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-keyboard-size-gradle-
             ${{ runner.os }}-gradle-
+
+      - name: Prepare verified Nazuna model
+        run: python3 .github/scripts/nazuna-model.py prepare
 
       - name: Cache Zenz model
         uses: actions/cache@v5
@@ -87,8 +89,6 @@ jobs:
         with:
           name: keyboard-size-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            app/build/outputs/apk/fullStandard/debug/
-            app/build/outputs/apk/androidTest/fullStandard/debug/
             app/build/reports/tests/
             gojuon_keyboard/build/reports/tests/
           if-no-files-found: warn
@@ -138,12 +138,15 @@ jobs:
         uses: actions/cache@v5
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
           key: ${{ runner.os }}-keyboard-size-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-keyboard-size-gradle-
             ${{ runner.os }}-gradle-
+
+      - name: Prepare verified Nazuna model
+        run: python3 .github/scripts/nazuna-model.py prepare
 
       - name: Cache Zenz model
         uses: actions/cache@v5
@@ -164,7 +167,6 @@ jobs:
           KEYBOARD_SIZE_ROUNDS: ${{ inputs.rounds }}
           KEYBOARD_SIZE_CAPTURE_VISUALS: ${{ inputs.capture_visuals }}
           KEYBOARD_SIZE_DEVICE_CLASS: ${{ matrix.device_class }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         with:
           api-level: 35
           target: google_apis
